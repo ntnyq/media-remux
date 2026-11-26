@@ -21,8 +21,6 @@ Inputs are complete `Blob`/`File` objects. Downloading, authentication, manifest
 
 ## Installation
 
-After the first npm release:
-
 ```sh
 pnpm add media-remux
 ```
@@ -418,7 +416,7 @@ I/O, quota, cancellation, callback, and Worker infrastructure failures follow th
 - MPEG-TS primary tracks prefer supported formats. File-order selection uses the first recognized video and audio entries in the program map. Selecting a recognized track with an unsupported codec returns `UNSUPPORTED_CODEC`.
 - For consecutive TS downloads on one timeline with the same track PIDs and continuous transport counters, pass `new Blob(parts)` to `remuxMedia`. An internal part boundary can start on a dependent picture or fall within an access unit. Program changes and timestamp resets require external handling.
 - AC-3 tracks require a valid `dac3` box, whose payload is copied to the output. Playback requires a browser with AC-3 decoding support. A 5.1-channel sample played with audio in Safari 27.0.1 on macOS.
-- Chrome supports direct `<video src>` playback of H.264/MP3 MP4 files. MP3 support in MP4 varies by browser and playback API.
+- Chrome supports direct `<video src>` playback of H.264/MP3 MP4 files. MP3 support in MP4 varies by browser and playback API. For some fragmented MP4 (fMP4) files with MP3 preroll, Chrome may skip the initial silent interval or play preroll audio that should be dropped ([confirmed by Chromium](https://issues.chromium.org/issues/588817071#comment5)). If the browser has the required WebCodecs support, you can set `normalizeAudio: true` to re-encode the audio as AAC-LC.
 - HEVC and AV1 MP4 tracks require their codec configuration boxes (`hvcC` or `av1C`). The output preserves their sample entry type and configuration bytes.
 - AV1 uses the same timestamp for decoding and presentation. Delayed video starts and gaps followed by a keyframe use the fragment's `tfdt` timestamp, preserving the gap without adding or extending video frames. Overlaps and gaps before a delta frame are rejected during preflight.
 - MP4 edit lists support leading empty edits followed by a single media edit at rate 1. Audio starts at the edit's playable position. Copy mode drops complete audio packets before the edit. The first segment can retain an intersecting packet and hide its trimmed portion with an output edit. An edit that starts inside an audio packet in a later segment requires `normalizeAudio: true`. A tail edit can shorten the final presented video frame. Audio tail edits discard packets wholly outside the edit and shorten the final intersecting packet while retaining its payload. Selected tracks fail preflight for empty-only lists, additional edits after the media edit, non-unit rates, video prefix trims, and edits that exclude an entire video sample. A zero-duration media edit remains open-ended. Movie-timescale rounding is tolerated.
