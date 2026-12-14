@@ -317,6 +317,11 @@ export interface FragmentSamplePage {
   bytes: Uint8Array<ArrayBuffer>
 
   /**
+   * Shared view for decoding and updating records within this page.
+   */
+  view: DataView<ArrayBuffer>
+
+  /**
    * Whether the page contains changes pending a write to the records file.
    */
   dirty: boolean
@@ -425,9 +430,9 @@ export interface FragmentSampleTrack {
         offset: number
 
         /**
-         * Raw bytes of the sorted Float64 timestamps in this page.
+         * Sorted presentation timestamps in this page.
          */
-        bytes: Uint8Array<ArrayBuffer>
+        timestamps: Float64Array<ArrayBuffer>
       }
     | undefined
 }

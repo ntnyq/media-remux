@@ -118,7 +118,7 @@ export function createDiskFragmentSamples(
     let consumed = 0
 
     while (consumed < bytes.length) {
-      const remaining = bytes.subarray(consumed)
+      const remaining = consumed === 0 ? bytes : bytes.subarray(consumed)
       const count = await (writing
         ? file.write(remaining, position + consumed)
         : file.read(remaining, position + consumed))
@@ -310,24 +310,33 @@ export function createDiskFragmentSamples(
     }
 
     const index = Math.floor((id - track.recordFileBase) / RECORDS_PER_PAGE)
-    let page = track.pages.find(candidate => candidate.index === index)
+    const recent = track.pages.at(-1)
 
-    if (page) {
-      track.pages.splice(track.pages.indexOf(page), 1)
-      track.pages.push(page)
-
-      return page
+    if (recent?.index === index) {
+      return recent
     }
 
-    if (track.pages.length === 2) {
-      const oldest = track.pages.shift()
+    const oldest = track.pages[0]
 
-      if (oldest) {
-        await flushPage(track, oldest)
-      }
+    if (oldest?.index === index && recent) {
+      track.pages[0] = recent
+      track.pages[1] = oldest
+
+      return oldest
     }
 
-    page = { index, bytes: new Uint8Array(PAGE_SIZE), dirty: false }
+    if (track.pages.length === 2 && oldest) {
+      await flushPage(track, oldest)
+      track.pages.shift()
+    }
+
+    const bytes = new Uint8Array(PAGE_SIZE)
+    const page = {
+      index,
+      bytes,
+      view: new DataView(bytes.buffer),
+      dirty: false,
+    }
 
     // The last record may be a just-appended slot not written yet.
     const written = Math.min(
@@ -350,22 +359,6 @@ export function createDiskFragmentSamples(
   }
 
   /**
-   * Creates a fixed-record view over an already located sample page.
-   *
-   * @param track - Track supplying the physical file's logical base ID.
-   * @param page - Cached page known to contain the sample.
-   * @param id - Valid logical sample ID corresponding to this page.
-   * @returns A DataView covering exactly one 56-byte descriptor record.
-   */
-  function getSampleView(track: Track, page: Page, id: number) {
-    return new DataView(
-      page.bytes.buffer,
-      ((id - track.recordFileBase) % RECORDS_PER_PAGE) * RECORD_SIZE,
-      RECORD_SIZE,
-    )
-  }
-
-  /**
    * Checks whether a size, logical offset, or timescale count can be stored exactly.
    *
    * @param value - Numeric sample field to validate.
@@ -384,15 +377,15 @@ export function createDiskFragmentSamples(
    */
   function assertValidSample(sample: FragmentSample) {
     if (
-      ![sample.timestamp, sample.decodeTimestamp, sample.duration].every(
-        value => Number.isFinite(value),
-      ) ||
+      !Number.isFinite(sample.timestamp) ||
+      !Number.isFinite(sample.decodeTimestamp) ||
+      !Number.isFinite(sample.duration) ||
       sample.duration < 0 ||
       !isNonnegativeSafeInteger(sample.size) ||
       sample.size > 0xff_ff_ff_ff ||
       !isNonnegativeSafeInteger(sample.timescaleUnitsToNextSample) ||
       !isNonnegativeSafeInteger(sample.mediaOffset) ||
-      !Object.values(PACKET_TYPE).includes(sample.type)
+      (sample.type !== PACKET_TYPE.key && sample.type !== PACKET_TYPE.delta)
     ) {
       throw new RangeError('Invalid sample storage field.')
     }
@@ -427,18 +420,15 @@ export function createDiskFragmentSamples(
   }
 
   /**
-   * Decodes and validates one retained sample's fixed-size descriptor.
+   * Decodes and validates one descriptor in a loaded page.
    *
-   * @param track - Track containing the descriptor record.
-   * @param id - Retained logical sample ID.
-   * @returns A promise resolving to a newly decoded sample descriptor.
-   * @throws {RangeError} If the reference, persisted kind, or descriptor is invalid.
-   * @throws If loading the descriptor page fails.
+   * @param view - View spanning the descriptor page.
+   * @param offset - Byte offset of the record within the page.
+   * @returns The decoded descriptor.
+   * @throws {RangeError} If the persisted kind or descriptor is invalid.
    */
-  async function get(track: Track, id: number): Promise<FragmentSample> {
-    const page = await getSamplePage(track, id)
-    const view = getSampleView(track, page, id)
-    const type = view.getUint8(48)
+  function readSample(view: DataView, offset: number): FragmentSample {
+    const type = view.getUint8(offset + 48)
 
     if (type > 1) {
       throw new RangeError('Invalid sample storage type.')
@@ -447,18 +437,33 @@ export function createDiskFragmentSamples(
     // Integer fields also use Float64 so safe integer offsets and timescale
     // counts survive round trips without 32-bit truncation.
     const sample: FragmentSample = {
-      timestamp: view.getFloat64(0),
-      decodeTimestamp: view.getFloat64(8),
-      duration: view.getFloat64(16),
-      size: view.getFloat64(24),
-      timescaleUnitsToNextSample: view.getFloat64(32),
-      mediaOffset: view.getFloat64(40),
+      timestamp: view.getFloat64(offset),
+      decodeTimestamp: view.getFloat64(offset + 8),
+      duration: view.getFloat64(offset + 16),
+      size: view.getFloat64(offset + 24),
+      timescaleUnitsToNextSample: view.getFloat64(offset + 32),
+      mediaOffset: view.getFloat64(offset + 40),
       type: type ? PACKET_TYPE.key : PACKET_TYPE.delta,
     }
 
     assertValidSample(sample)
 
     return sample
+  }
+
+  /**
+   * Loads a retained sample from the descriptor cache.
+   *
+   * @param track - Track containing the descriptor record.
+   * @param id - Retained logical sample ID.
+   * @returns A promise resolving to a newly decoded descriptor.
+   * @throws If the reference, persisted record, or page transfer is invalid.
+   */
+  async function get(track: Track, id: number) {
+    const page = await getSamplePage(track, id)
+    const index = (id - track.recordFileBase) % RECORDS_PER_PAGE
+
+    return readSample(page.view, index * RECORD_SIZE)
   }
 
   /**
@@ -478,41 +483,108 @@ export function createDiskFragmentSamples(
     isNew = false,
   ) {
     const page = await getSamplePage(track, id)
-    const view = getSampleView(track, page, id)
+    const { view } = page
+    const offset =
+      ((id - track.recordFileBase) % RECORDS_PER_PAGE) * RECORD_SIZE
 
     if (
       !isNew &&
-      (sample.size !== view.getFloat64(24) ||
-        sample.mediaOffset !== view.getFloat64(40))
+      (sample.size !== view.getFloat64(offset + 24) ||
+        sample.mediaOffset !== view.getFloat64(offset + 40))
     ) {
       throw new RangeError('Cannot change the stored sample payload range.')
     }
 
-    view.setFloat64(0, sample.timestamp)
-    view.setFloat64(8, sample.decodeTimestamp)
-    view.setFloat64(16, sample.duration)
-    view.setFloat64(24, sample.size)
-    view.setFloat64(32, sample.timescaleUnitsToNextSample)
-    view.setFloat64(40, sample.mediaOffset)
-    view.setUint8(48, sample.type === PACKET_TYPE.key ? 1 : 0)
+    view.setFloat64(offset, sample.timestamp)
+    view.setFloat64(offset + 8, sample.decodeTimestamp)
+    view.setFloat64(offset + 16, sample.duration)
+    view.setFloat64(offset + 24, sample.size)
+    view.setFloat64(offset + 32, sample.timescaleUnitsToNextSample)
+    view.setFloat64(offset + 40, sample.mediaOffset)
+    view.setUint8(offset + 48, sample.type === PACKET_TYPE.key ? 1 : 0)
     page.dirty = true
   }
 
   /**
-   * Drains a track's pending encoded media page to its physical backing file.
+   * Collects and sorts one run, loading each descriptor page only once.
+   *
+   * @param track - Track owning the descriptors and reusable sort buffer.
+   * @param start - First logical sample ID in the run.
+   * @param count - Number of timestamps, bounded by the sort buffer capacity.
+   * @returns A sorted view of the track's scratch buffer.
+   * @throws If a descriptor is invalid or a page transfer fails.
+   */
+  async function sortRun(track: Track, start: number, count: number) {
+    const run = track.sortedMemory.subarray(0, count)
+    let used = 0
+
+    while (used < count) {
+      const id = start + used
+      const page = await getSamplePage(track, id)
+      const first = (id - track.recordFileBase) % RECORDS_PER_PAGE
+      const end = Math.min(RECORDS_PER_PAGE, first + count - used)
+
+      for (let index = first; index < end; index++) {
+        run[used++] = readSample(page.view, index * RECORD_SIZE).timestamp
+      }
+    }
+
+    run.sort()
+
+    return run
+  }
+
+  /**
+   * Tracks one sorted run in a reusable input page during a merge pass.
+   *
+   * @param file - Source file for this pass.
+   * @param values - Page reserved for this side of the merge.
+   * @param first - Inclusive timestamp index in the file.
+   * @param end - Exclusive timestamp index in the file.
+   * @returns A cursor that only needs asynchronous work at page boundaries.
+   */
+  function createSortCursor(
+    file: FragmentSampleFile,
+    values: Float64Array<ArrayBuffer>,
+    first: number,
+    end: number,
+  ) {
+    let at = first
+    let loaded = 0
+    let index = 0
+
+    return {
+      has: () => at < end,
+      needsPage: () => index === loaded && at < end,
+      async load() {
+        loaded = Math.min(values.length, end - at)
+        index = 0
+        await transferFileBytes(
+          file,
+          new Uint8Array(values.buffer, values.byteOffset, loaded * 8),
+          at * 8,
+          false,
+        )
+      },
+      peek: () => readTimestamp(values, index),
+      advance() {
+        at++
+        index++
+      },
+    }
+  }
+
+  /**
+   * Writes a full media page to the physical backing file.
    *
    * @param track - Track whose pending media bytes should be written.
    * @returns A promise resolving after the page is empty and physical write offset advances.
    * @throws If the positional media transfer fails.
    */
   async function flushMedia(track: Track) {
-    if (!track.mediaUsed) {
-      return
-    }
-
     await transferFileBytes(
       track.files.media,
-      track.mediaBuffer.subarray(0, track.mediaUsed),
+      track.mediaBuffer,
       track.mediaWritten,
       true,
     )
@@ -584,7 +656,9 @@ export function createDiskFragmentSamples(
           )
 
           track.mediaBuffer.set(
-            data.subarray(offset, offset + length),
+            length === data.length
+              ? data
+              : data.subarray(offset, offset + length),
             track.mediaUsed,
           )
           track.mediaUsed += length
@@ -673,11 +747,7 @@ export function createDiskFragmentSamples(
         track.sortedCount = count
 
         if (count <= SORT_RUN) {
-          for (let at = 0; at < count; at++) {
-            track.sortedMemory[at] = (await get(track, start + at)).timestamp
-          }
-
-          track.sortedMemory.subarray(0, count).sort()
+          await sortRun(track, start, count)
 
           return
         }
@@ -688,18 +758,11 @@ export function createDiskFragmentSamples(
         track.externalSort = true
         let source: SortFileKind = FRAGMENT_SAMPLE_FILE_KIND.sortA
         let destination: SortFileKind = FRAGMENT_SAMPLE_FILE_KIND.sortB
-        const values = track.sortedMemory
 
         for (let offset = 0; offset < count; offset += SORT_RUN) {
           const length = Math.min(SORT_RUN, count - offset)
+          const run = await sortRun(track, start + offset, length)
 
-          for (let at = 0; at < length; at++) {
-            values[at] = (await get(track, start + offset + at)).timestamp
-          }
-
-          const run = values.subarray(0, length)
-
-          run.sort()
           await transferFileBytes(
             sortFiles[source],
             new Uint8Array(run.buffer, run.byteOffset, run.byteLength),
@@ -712,119 +775,51 @@ export function createDiskFragmentSamples(
 
         // Merge adjacent runs, doubling their width each pass. Alternate files
         // so output never overwrites timestamps still needed by input cursors.
+        const leftPage = new Float64Array(IO_SIZE / 8)
+        const rightPage = new Float64Array(IO_SIZE / 8)
+        const output = new Float64Array(IO_SIZE / 8)
+        const outputBytes = new Uint8Array(output.buffer)
+
         for (let width = SORT_RUN; width < count; width *= 2) {
-          await sortFiles[destination].truncate(0)
-          const output = new Float64Array(IO_SIZE / 8)
-          let used = 0
-          let written = 0
           const outputFile = sortFiles[destination]
           const inputFile = sortFiles[source]
+          let used = 0
+          let written = 0
 
-          /**
-           * Buffers one merged timestamp, flushing a full output page to disk.
-           *
-           * @param value - Next ascending presentation timestamp in seconds.
-           * @returns A promise resolving after buffering or the required page write.
-           * @throws If writing a full sort-output page fails.
-           */
-          const emit = async (value: number) => {
-            output[used++] = value
-
-            if (used === output.length) {
-              await transferFileBytes(
-                outputFile,
-                new Uint8Array(
-                  output.buffer,
-                  output.byteOffset,
-                  output.byteLength,
-                ),
-                written * 8,
-                true,
-              )
-              written += used
-              used = 0
-            }
-          }
+          await outputFile.truncate(0)
 
           for (let offset = 0; offset < count; offset += width * 2) {
-            /**
-             * Creates a paged cursor over one sorted run in the current input file.
-             *
-             * @param first - Inclusive starting timestamp index in the file.
-             * @param end - Exclusive ending timestamp index in the file.
-             * @returns A cursor that reports remaining values, peeks, and advances.
-             */
-            const createSortCursor = (first: number, end: number) => {
-              let at = first
-              let loaded = 0
-              let index = 0
-              const bytes = new Uint8Array(IO_SIZE)
-              const view = new Float64Array(
-                bytes.buffer,
-                bytes.byteOffset,
-                bytes.byteLength / 8,
-              )
-
-              return {
-                /**
-                 * Checks whether this sorted run still contains an unread value.
-                 *
-                 * @returns Whether the cursor is before its exclusive end index.
-                 */
-                has: () => at < end,
-
-                /**
-                 * Loads a page when needed and reads without advancing the cursor.
-                 *
-                 * @returns A promise resolving to the current timestamp in seconds.
-                 * @throws If reading the sort file or accessing the loaded value fails.
-                 */
-                async peek() {
-                  if (index === loaded) {
-                    loaded = Math.min(view.length, end - at)
-                    index = 0
-                    await transferFileBytes(
-                      inputFile,
-                      bytes.subarray(0, loaded * 8),
-                      at * 8,
-                      false,
-                    )
-                  }
-
-                  return readTimestamp(view, index)
-                },
-
-                /**
-                 * Advances one timestamp; callers must ensure has() is true.
-                 *
-                 * @returns Nothing.
-                 */
-                next() {
-                  at++
-                  index++
-                },
-              }
-            }
-
-            const left = createSortCursor(
-              offset,
-              Math.min(offset + width, count),
-            )
-            const right = createSortCursor(
-              Math.min(offset + width, count),
-              Math.min(offset + width * 2, count),
-            )
+            const middle = Math.min(offset + width, count)
+            const end = Math.min(offset + width * 2, count)
+            const left = createSortCursor(inputFile, leftPage, offset, middle)
+            const right = createSortCursor(inputFile, rightPage, middle, end)
 
             while (left.has() || right.has()) {
-              if (
-                !right.has() ||
-                (left.has() && (await left.peek()) <= (await right.peek()))
-              ) {
-                await emit(await left.peek())
-                left.next()
-              } else {
-                await emit(await right.peek())
-                right.next()
+              if (left.needsPage()) {
+                await left.load()
+              }
+
+              if (right.needsPage()) {
+                await right.load()
+              }
+
+              const cursor =
+                !right.has() || (left.has() && left.peek() <= right.peek())
+                  ? left
+                  : right
+
+              output[used++] = cursor.peek()
+              cursor.advance()
+
+              if (used === output.length) {
+                await transferFileBytes(
+                  outputFile,
+                  outputBytes,
+                  written * 8,
+                  true,
+                )
+                written += used
+                used = 0
               }
             }
           }
@@ -832,8 +827,8 @@ export function createDiskFragmentSamples(
           // The last partial output page must reach disk before swapping files.
           if (used) {
             await transferFileBytes(
-              sortFiles[destination],
-              new Uint8Array(output.buffer, output.byteOffset, used * 8),
+              outputFile,
+              outputBytes.subarray(0, used * 8),
               written * 8,
               true,
             )
@@ -882,21 +877,21 @@ export function createDiskFragmentSamples(
             offset,
             false,
           )
-          track.sortedPage = { offset, bytes }
+          track.sortedPage = {
+            offset,
+            timestamps: new Float64Array(bytes.buffer),
+          }
         }
 
-        const timestamps = new Float64Array(
-          track.sortedPage.bytes.buffer,
-          track.sortedPage.bytes.byteOffset,
-          track.sortedPage.bytes.byteLength / 8,
+        return readTimestamp(
+          track.sortedPage.timestamps,
+          (index * 8 - offset) / 8,
         )
-
-        return readTimestamp(timestamps, (index * 8 - offset) / 8)
       })
     },
 
     /**
-     * Flushes pending media and reads a retained range using logical byte offsets.
+     * Reads a retained range from the file and any still-buffered suffix.
      *
      * @param trackId - Integer track identifier from 1 through 0xffffffff.
      * @param offset - Safe integer logical media offset at or after the retained base.
@@ -919,15 +914,30 @@ export function createDiskFragmentSamples(
           throw new RangeError('Invalid sample media read range.')
         }
 
-        await flushMedia(track)
         const bytes = new Uint8Array(length)
-
-        await transferFileBytes(
-          track.files.media,
-          bytes,
-          offset - track.mediaFileBase,
-          false,
+        const position = offset - track.mediaFileBase
+        const onDisk = Math.max(
+          0,
+          Math.min(length, track.mediaWritten - position),
         )
+
+        if (onDisk) {
+          await transferFileBytes(
+            track.files.media,
+            onDisk === length ? bytes : bytes.subarray(0, onDisk),
+            position,
+            false,
+          )
+        }
+
+        if (onDisk < length) {
+          const start = position + onDisk - track.mediaWritten
+
+          bytes.set(
+            track.mediaBuffer.subarray(start, start + length - onDisk),
+            onDisk,
+          )
+        }
 
         return bytes
       })
@@ -969,32 +979,67 @@ export function createDiskFragmentSamples(
         // Charge each moved byte to a byte discarded in this compaction.
         // Releases below the threshold only advance the logical read bounds.
         if (releasedRecords >= retainedRecords) {
-          for (const page of track.pages) {
-            await flushPage(track, page)
+          const page = track.pages[0]
+
+          if (!retainedRecords) {
+            if (track.recordBytes) {
+              await track.files.records.truncate(0)
+            }
+
+            track.pages = []
+            track.recordBytes = 0
+          } else if (page && !track.recordBytes && track.pages.length === 1) {
+            // A short fragment often leaves only the next keyframe queued.
+            page.bytes.copyWithin(
+              0,
+              releasedRecords * RECORD_SIZE,
+              (track.end - track.recordFileBase) * RECORD_SIZE,
+            )
+            page.dirty = true
+          } else {
+            for (const cached of track.pages) {
+              await flushPage(track, cached)
+            }
+
+            await compactFile(
+              track.files.records,
+              releasedRecords * RECORD_SIZE,
+              (track.end - track.recordFileBase) * RECORD_SIZE,
+            )
+            track.pages = []
+            track.recordBytes = retainedRecords * RECORD_SIZE
           }
 
-          await compactFile(
-            track.files.records,
-            releasedRecords * RECORD_SIZE,
-            (track.end - track.recordFileBase) * RECORD_SIZE,
-          )
-          track.pages = []
           track.recordFileBase = before
-          track.recordBytes = retainedRecords * RECORD_SIZE
         }
 
         if (
           releasedMediaBytes > 0 &&
           releasedMediaBytes >= retainedMediaBytes
         ) {
-          await flushMedia(track)
-          await compactFile(
-            track.files.media,
-            releasedMediaBytes,
-            track.mediaEnd - track.mediaFileBase,
-          )
+          // Only move bytes already on disk. The pending suffix stays buffered.
+          if (releasedMediaBytes >= track.mediaWritten) {
+            if (track.mediaWritten) {
+              await track.files.media.truncate(0)
+            }
+
+            track.mediaBuffer.copyWithin(
+              0,
+              releasedMediaBytes - track.mediaWritten,
+              track.mediaUsed,
+            )
+            track.mediaUsed = retainedMediaBytes
+            track.mediaWritten = 0
+          } else {
+            await compactFile(
+              track.files.media,
+              releasedMediaBytes,
+              track.mediaWritten,
+            )
+            track.mediaWritten -= releasedMediaBytes
+          }
+
           track.mediaFileBase = mediaBase
-          track.mediaWritten = retainedMediaBytes
         }
 
         track.base = before

@@ -158,6 +158,30 @@ test.each([1, 4096, 4097, 10_003])(
   },
 )
 
+test('merges alternating timestamps across refills of both input pages', async () => {
+  const temporary = await temporaryFragmentSamples()
+  const { store } = temporary
+  const half = 16_384
+  const payload = Uint8Array.of(1)
+
+  try {
+    // The last merge alternates even and odd timestamps from two-page runs.
+    for (const parity of [0, 1]) {
+      for (let index = 0; index < half; index++) {
+        await store.append(1, sample(index * 2 + parity), payload)
+      }
+    }
+
+    await store.sort(1, 0, half * 2)
+
+    for (let index = 0; index < half * 2; index++) {
+      assert.equal(await store.sorted(1, index), index)
+    }
+  } finally {
+    await temporary.dispose()
+  }
+})
+
 function memoryFiles(failOpenKind?: string) {
   const files: {
     kind: string
@@ -245,6 +269,65 @@ function memoryFiles(failOpenKind?: string) {
   }
 }
 
+test('keeps short fragments and their queued samples in memory across releases', async () => {
+  const { store, files } = memoryFiles()
+
+  try {
+    for (let index = 0; index < 4; index++) {
+      await store.append(1, sample(index), Uint8Array.of(index))
+    }
+
+    const first = await store.readMedia(1, 0, 3)
+
+    first.fill(255)
+    assert.deepEqual(await store.readMedia(1, 0, 3), Uint8Array.of(0, 1, 2))
+    await store.release(1, 3)
+    assert.deepEqual(await store.get(1, 3), { ...sample(3), mediaOffset: 3 })
+    assert.equal(await store.append(1, sample(4), Uint8Array.of(4)), 4)
+    assert.deepEqual(await store.readMedia(1, 3, 2), Uint8Array.of(3, 4))
+    await store.release(1, 5)
+    assert.ok(files.every(file => file.bytesWritten === 0))
+  } finally {
+    await store.dispose()
+  }
+})
+
+test('reads across the file and buffered tail before and after prefix compaction', async () => {
+  const { store, files } = memoryFiles()
+  const data = Uint8Array.from({ length: 65_543 }, (_, index) => index % 251)
+
+  try {
+    await store.append(1, sample(0, 60_000), data.subarray(0, 60_000))
+    await store.append(1, sample(1, 5540), data.subarray(60_000, 65_540))
+    await store.append(1, sample(2, 3), data.subarray(65_540))
+    const media = files.find(file => file.kind === 'media')!
+
+    assert.deepEqual(
+      await store.readMedia(1, 65_533, 10),
+      data.subarray(65_533),
+    )
+    assert.equal(media.bytesWritten, 65_536)
+    await store.release(1, 1)
+    assert.equal(media.bytes.length, 5536)
+    assert.deepEqual(
+      await store.readMedia(1, 60_000, 5543),
+      data.subarray(60_000),
+    )
+    await store.release(1, 2)
+    assert.equal(media.bytes.length, 0)
+    assert.deepEqual(await store.readMedia(1, 65_543, 0), new Uint8Array())
+    await store.append(1, sample(3, 65_536), data.subarray(0, 65_536))
+    assert.equal((await store.get(1, 3)).mediaOffset, 65_543)
+    assert.deepEqual(await store.readMedia(1, 65_540, 3), data.subarray(65_540))
+    assert.deepEqual(
+      await store.readMedia(1, 65_543, 65_536),
+      data.subarray(0, 65_536),
+    )
+  } finally {
+    await store.dispose()
+  }
+})
+
 test('releases a queued tail with linear write traffic and preserves logical offsets', async () => {
   const { store, files } = memoryFiles()
   const count = 128
@@ -314,8 +397,8 @@ test.each(['read', 'write', 'truncate'] as const)(
   async operation => {
     const backing = memoryFiles()
 
-    await backing.store.append(1, sample(0), Uint8Array.of(1))
-    await backing.store.readMedia(1, 0, 1)
+    // Fill a page so read and truncate failures exercise the backing file.
+    await backing.store.append(1, sample(0, 65_536), new Uint8Array(65_536))
     backing.fail(operation)
     let pending: Promise<unknown>
 
@@ -464,7 +547,7 @@ test('rejects non-progressing writes and truncated sample-media reads', async ()
           RangeError,
         )
       } else {
-        await store.append(1, sample(0), Uint8Array.of(1))
+        await store.append(1, sample(0, 65_536), new Uint8Array(65_536))
         await assert.rejects(store.readMedia(1, 0, 1), RangeError)
       }
     } finally {
