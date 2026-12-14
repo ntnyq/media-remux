@@ -59,6 +59,30 @@ test('keeps track selection fixed when the caller updates its options during pro
   }
 })
 
+test('remuxes with a custom store that returns inherited sample descriptors', async () => {
+  const target = memoryTarget()
+  const storage = await diskStorage()
+  const { get } = storage.fragmentSamples
+  const input = await fixture('progressive.mp4')
+
+  storage.fragmentSamples.get = async (...args) => {
+    const record = await get(...args)
+
+    return Object.create(record) as typeof record
+  }
+
+  await remuxMedia(input, { storage, writable: target.writable })
+
+  for (const kind of ['video', 'audio'] as const) {
+    const source = await packets(input, kind, { applyAudioEdit: true })
+    const output = await packets(target.blob(), kind)
+
+    expect(output.map(packet => packet.data)).toStrictEqual(
+      source.map(packet => packet.data),
+    )
+  }
+})
+
 test('captures options exposed through prototype accessors', async () => {
   const target = memoryTarget()
   const storage = await diskStorage()

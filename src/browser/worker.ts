@@ -48,13 +48,13 @@ async function openJobFiles(path: readonly string[]) {
  * Installs the job protocol in a dedicated Worker entry. One job is accepted per
  * Worker. The parent owns termination, including interruption of synchronous I/O.
  * Progress, completion, and serialized errors are posted to the parent. Invalid
- * first requests consume the job slot too; subsequent messages are ignored.
+ * or unreadable first requests consume the slot. Subsequent messages are ignored.
  * Each accepted job closes its temporary stores before reporting completion.
  *
  * @param scope - Dedicated Worker messaging surface; defaults to globalThis.
- * @returns A synchronous function that removes the message listener. Removing
- * the listener does not cancel an already running job or terminate the Worker.
- * @throws If registering the message listener fails. Asynchronous job failures
+ * @returns A synchronous function that removes both listeners. An active job
+ * continues to run until completion or Worker termination.
+ * @throws If registering either listener fails. Asynchronous job failures
  * are reported to the parent as error responses.
  */
 export function installMediaWorker(
@@ -65,7 +65,7 @@ export function installMediaWorker(
   /**
    * Accepts the first parent message and ignores every subsequent request.
    *
-   * @param event - Parent message containing an untrusted job request.
+   * @param event - Parent message or a request deserialization failure.
    * @returns A promise resolving after request handling, or immediately for a subsequent request.
    */
   const listener = async (event: MessageEvent<unknown>) => {
@@ -74,6 +74,17 @@ export function installMediaWorker(
     }
 
     hasAcceptedRequest = true
+
+    if (event.type === 'messageerror') {
+      scope.postMessage({
+        type: WORKER_MESSAGE_TYPE.error,
+        name: 'DataCloneError',
+        message: 'Cannot deserialize media Worker request.',
+      })
+
+      return
+    }
+
     await run(event.data)
   }
 
@@ -212,5 +223,16 @@ export function installMediaWorker(
 
   scope.addEventListener('message', listener)
 
-  return () => scope.removeEventListener('message', listener)
+  try {
+    scope.addEventListener('messageerror', listener)
+  } catch (error) {
+    scope.removeEventListener('message', listener)
+
+    throw error
+  }
+
+  return () => {
+    scope.removeEventListener('message', listener)
+    scope.removeEventListener('messageerror', listener)
+  }
 }

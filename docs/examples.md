@@ -203,26 +203,24 @@ export async function remuxToFile(
   output: FileSystemFileHandle,
   spoolDirectory: FileSystemDirectoryHandle,
 ) {
+  const fileStream = await output.createWritable()
+  const writable = new WritableStream<MediaOutputChunk>({
+    write: chunk => fileStream.write(chunk),
+    close: () => fileStream.close(),
+    abort: reason => fileStream.abort(reason),
+  })
   const storage = createOpfsStorage(spoolDirectory)
+  let result
 
   try {
-    const fileStream = await output.createWritable()
-    const writable = new WritableStream<MediaOutputChunk>({
-      write: chunk => fileStream.write(chunk),
-      close: () => fileStream.close(),
-      abort: reason => fileStream.abort(reason),
-    })
-
-    try {
-      return await remuxMedia(input, { writable, storage })
-    } catch (error) {
-      await writable.abort(error)
-
-      throw error
-    }
-  } finally {
-    await storage.dispose()
+    result = await remuxMedia(input, { writable, storage })
+  } catch (error) {
+    await Promise.allSettled([writable.abort(error), storage.dispose()])
+    throw error
   }
+
+  await storage.dispose()
+  return result
 }
 ```
 

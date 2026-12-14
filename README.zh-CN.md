@@ -86,7 +86,7 @@ const concatJob = {
 
 任务负责管理并终止其 Worker。每次调用都应创建新的 Worker。取消操作可以中断同步解析和 I/O。导入模块不会自动启动任务或安装消息监听器。WXT/Vite 应用可以使用现有的 Worker 工厂函数；本包不依赖这两个框架。
 
-运行环境需要安全上下文、OPFS、模块 Worker，以及 Worker 中的 OPFS 同步访问句柄。任务默认在 OPFS 根目录下创建随机子目录，也可通过 `directory` 指定由应用管理的父目录。遇到浏览器无法克隆 OPFS 句柄时，Worker 会从自己的 OPFS 根目录重新打开任务目录。任务成功后会删除临时文件，保留输出文件直到调用 `dispose()`。任务失败或取消后会删除整个任务目录，并在遇到临时锁定时重试。清理错误会传递给调用方。标签页或浏览器崩溃后遗留的目录需要由应用清理。
+运行环境需要安全上下文、OPFS、模块 Worker，以及 Worker 中的 OPFS 同步访问句柄。任务默认在 OPFS 根目录下创建随机子目录，也可通过 `directory` 指定由应用管理的父目录。父线程首次调用 `postMessage()` 同步抛出 `DataCloneError` 时，会尝试改用 OPFS 相对路径发送任务。Worker 接收请求时若反序列化失败，任务会直接以 `DataCloneError` 结束。任务成功后会删除临时文件，保留输出文件直到调用 `dispose()`。任务失败或取消后会删除整个任务目录，并在遇到临时锁定时重试。清理错误会传递给调用方。标签页或浏览器崩溃后遗留的目录需要由应用清理。
 
 请在释放资源前读取或保存 `result.file`。音频文件使用 `.m4a` 扩展名和 `audio/mp4` MIME 类型；视频文件使用 `.mp4` 和 `video/mp4`。释放操作具有幂等性，删除失败后可以重试。
 
@@ -106,13 +106,13 @@ import {
 import type { MediaOutputChunk } from 'media-remux'
 
 // 在专用 Worker 中执行，并为此任务使用独占目录。
-const storage = createOpfsStorage(jobDirectory)
 const output = await outputHandle.createWritable()
 const writable = new WritableStream<MediaOutputChunk>({
   write: chunk => output.write(chunk),
   close: () => output.close(),
   abort: reason => output.abort(reason),
 })
+const storage = createOpfsStorage(jobDirectory)
 
 try {
   await remuxMedia(inputFile, {
@@ -121,9 +121,12 @@ try {
     signal,
     tracks: REMUX_TRACK_SELECTION.all,
   })
-} finally {
-  await storage.dispose()
+} catch (error) {
+  // 预检失败时，调用方仍持有输出流。清理后保留原始错误。
+  await Promise.allSettled([writable.abort(error), storage.dispose()])
+  throw error
 }
+await storage.dispose()
 // 使用完输出文件后，删除任务目录。
 ```
 
@@ -281,11 +284,11 @@ function concatMedia(
 function installMediaWorker(scope?: MediaWorkerScope): () => void
 ```
 
-`scope` 默认为 Worker 的 `globalThis`。自定义宿主或测试可传入 `MediaWorkerScope`，实现 `addEventListener('message', listener)`、`removeEventListener('message', listener)` 和发送协议响应的 `postMessage(message)`。
+`scope` 默认为 Worker 的 `globalThis`。自定义宿主或测试可传入 `MediaWorkerScope`，通过 `addEventListener` 和 `removeEventListener` 注册和移除 `message`、`messageerror` 监听器，并通过 `postMessage(message)` 发送响应。
 
-每个专用 Worker 入口调用一次。每次安装只接收一个任务，后续消息会被忽略；即使首条请求无效，也会占用该任务名额。执行过程中向父线程发送进度，临时存储关闭后报告完成，尝试清理后报告序列化的错误。仅导入 `media-remux/worker` 不会自动注册监听器。
+每个专用 Worker 入口调用一次。每次安装只接收一个任务。首条请求无效或反序列化失败时，Worker 会返回错误。后续消息会被忽略。执行过程中向父线程发送进度，临时存储关闭后报告完成，尝试清理后报告序列化的错误。仅导入 `media-remux/worker` 不会自动注册监听器。
 
-返回的同步函数用于移除消息监听器，不会取消正在执行的任务，也不会终止 Worker；终止由 `runMediaJob` 负责。注册监听器失败会同步抛错，异步处理失败则通过 Worker 消息报告。
+返回的同步函数用于移除两个监听器，不会取消正在执行的任务，也不会终止 Worker；终止由 `runMediaJob` 负责。注册监听器失败会同步抛错，异步处理失败则通过 Worker 消息报告。
 
 </details>
 
@@ -410,8 +413,8 @@ I/O、配额、取消、回调和 Worker 运行故障保留原有的错误处理
 <summary>轨道限制、片段兼容性和时间戳处理规则</summary>
 
 - 重新封装和拼接默认使用主轨道，也可以通过 `tracks` 按文件顺序选轨。合并操作从第一个输入中选择主视频，从第二个输入中选择主音轨。
-- MP4 支持 H.264、HEVC（`hvc1` 和 `hev1`）、AV1（`av01`）、AAC、MP3 和 AC-3（`ac-3`）。FLV 支持标准 AVC、每帧 960/1024 个采样的 AAC-LC，以及帧完整且码率由帧头声明的 MP3。HE-AAC/SBR（含隐式声明）、不支持或已加密的 FLV 标签以及轨道解码配置发生变化的 FLV 都会被拒绝。所选 MP4 轨道必须只有一个采样描述，且对应的媒体数据必须位于输入文件中。
-- MKV 支持单个 Matroska Segment，所选轨道为 H.264 和／或 AAC-LC，且包含标准 `CodecPrivate`。支持 AAC lacing。所选轨道的内容编码、旧式轨道偏移、视频 lacing、容器级裁剪、块附加数据、解码配置变化及非零 `DiscardPadding` 会在预检时被拒绝。
+- MP4 支持 H.264、HEVC（`hvc1` 和 `hev1`）、AV1（`av01`）、AAC、MP3 和 AC-3（`ac-3`）。FLV 支持标准 AVC、每帧 960/1024 个采样的 AAC-LC，以及帧完整且码率由帧头声明的 MP3。HE-AAC/SBR（含隐式声明）、不支持或已加密的 FLV 标签以及轨道解码配置发生变化的 FLV 都会被拒绝。所选 MP4 轨道必须只有一个采样描述，每个样本都必须完整位于单个顶层 `mdat` 的有效载荷范围内。
+- MKV 支持单个 Matroska Segment，所选轨道为 H.264 和／或 AAC-LC，且包含标准 `CodecPrivate`。支持 AAC lacing。所选轨道的内容编码、旧式轨道偏移、视频 lacing、容器级裁剪、设置了 `Invisible` 标志的块、块附加数据、解码配置变化及非零 `DiscardPadding` 会在预检时被拒绝。
 - MPEG-TS 支持单节目、188 字节传输包、从带 SPS/PPS 的 IDR 开始的 Annex B H.264，以及 ADTS 封装的 AAC-LC。读取时会跨越 33 位时间戳回绕，并保留音视频的共同时间轴。视频以保留带内参数集的 `avc3` 写出。
 - MPEG-TS 的主轨道优先选用受支持的编码。按文件顺序选择时，以节目映射表中首个识别到的视频和音频轨道为准。选中的轨道使用不支持的编码时，返回 `UNSUPPORTED_CODEC`。
 - 时间轴和传输包连续计数器均连续、轨道 PID 一致的 TS 分片，可以用 `new Blob(parts)` 合成一个输入，再传给 `remuxMedia`。中间分片可以从依赖帧开始，也可以切在访问单元内部。节目变更和时间戳重置需要在上层处理。
@@ -431,7 +434,8 @@ I/O、配额、取消、回调和 Worker 运行故障保留原有的错误处理
 - 数据包保持解码顺序。复制前不会按 B 帧的 PTS 排序。输出时间戳会按容器时间刻度取整。
 - 采样时长和非负的呈现时间偏移都必须处于输出轨道时间刻度下的无符号 32 位范围内。超出范围会拒绝操作，避免数值回绕。
 - 同一轨道内的 FLV DTS 必须递增；时间戳回绕或不连续的内容需要拆分为独立片段。视频帧时长由下一个 DTS 或结束标记确定；最后一帧沿用前一帧的间隔，如果只有一帧且没有结束标记，则使用 1/30 秒。AAC 帧时长由其配置确定。MP3 的采样率、声道数和帧时长从 MPEG 音频帧头读取。标签时间戳对应首个 MP3 帧，后续帧按帧时长顺延。
-- MKV 块时间戳为 PTS。输出保留解码顺序，按轨道时间刻度和 `CodecDelay` 计算呈现时间。视频优先采用块或轨道声明的时长，缺失时用末尾两个 PTS 的间隔估算，单帧时用 1/30 秒。AAC 解码时长来自其配置。
+- MKV 块时间戳为 PTS。输出保留解码顺序，按轨道时间刻度和 `CodecDelay` 计算呈现时间。视频优先采用块或轨道声明的时长，缺失时用末尾两个 PTS 的间隔估算，单帧时用 1/30 秒。AAC 预滚中位于零时刻之前的部分不计入播放时长。连续 AAC 块的时间戳按采样时钟校正舍入误差。末块声明了 `BlockDuration` 时，用该块的结束时间确定末包时长。声明的 AAC 帧时长在 MP4 音频时间刻度下取整为零时，预检会拒绝该输入。后续片段的起点落在 AAC 包内时，需要启用 `normalizeAudio`。
+- MPEG-TS 视频按相邻 PTS 计算呈现间隔，最高 PTS 对应的帧采用写入 MP4 的解码时长。
 - 进度阶段为 `inspect`、`remux` 和 `finalize`。`bytesProcessed` 统计编码后的媒体数据量，不包含容器开销。Worker 中的数据包进度通知以 250 ms 为间隔进行节流；阶段切换始终会通知。检查阶段会在创建输出前扫描时间元数据。
 
 </details>

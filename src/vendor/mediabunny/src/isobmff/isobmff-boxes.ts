@@ -655,11 +655,8 @@ export const btrt = (trackData: IsobmffTrackData) => {
         u32(trackData.avgBitrate), // Average bitrate
     ]);
 };
-/** Pixel Aspect Ratio Box: Specifies pixel width:height spacing for non-square pixels. */
+/** Explicit square pixels can override a non-square aspect ratio in the bitstream. */
 export const pasp = (trackData: IsobmffVideoTrackData) => {
-    if (trackData.info.pixelAspectRatio.num === trackData.info.pixelAspectRatio.den) {
-        return null;
-    }
     return box('pasp', [
         u32(trackData.info.pixelAspectRatio.num),
         u32(trackData.info.pixelAspectRatio.den),

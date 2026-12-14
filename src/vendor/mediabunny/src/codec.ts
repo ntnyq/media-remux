@@ -7,7 +7,7 @@
  */
 // Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
 import { parseAacAudioSpecificConfig } from '../shared/aac-misc';
-import { type Av1CodecInfo, av1CodecInfoHasColorInfo, type AvcDecoderConfigurationRecord, deserializeAvcDecoderConfigurationRecord, deserializeHevcDecoderConfigurationRecord, type HevcDecoderConfigurationRecord, HevcNalUnitType, parseAvcSps, parseHevcSps, type ProresCodecInfo, type Vp9CodecInfo } from './codec-data';
+import { type Av1CodecInfo, av1CodecInfoHasColorInfo, type AvcDecoderConfigurationRecord, deserializeAvcDecoderConfigurationRecord, deserializeHevcDecoderConfigurationRecord, type HevcDecoderConfigurationRecord, HevcNalUnitType, parseHevcSps, type ProresCodecInfo, type Vp9CodecInfo } from './codec-data';
 import { COLOR_PRIMARIES_MAP, COLOR_PRIMARIES_MAP_INVERSE, MATRIX_COEFFICIENTS_MAP, MATRIX_COEFFICIENTS_MAP_INVERSE, TRANSFER_CHARACTERISTICS_MAP, TRANSFER_CHARACTERISTICS_MAP_INVERSE, assert, assertNever, bytesToHexString, isAllowSharedBufferSource, last, reverseBitsU32, toDataView } from './misc';
 import { type SubtitleMetadata } from './subtitles';
 /**
@@ -374,20 +374,15 @@ export const extractColorSpace = (info: {
     switch (info.codec) {
         case 'avc':
             {
-                let spsData = info.avcCodecInfo?.sequenceParameterSets[0];
-                if (!spsData && info.codecDescription) {
-                    spsData = deserializeAvcDecoderConfigurationRecord(info.codecDescription)?.sequenceParameterSets[0];
-                }
-                if (spsData) {
-                    const spsInfo = parseAvcSps(spsData);
-                    if (spsInfo) {
-                        return {
-                            primaries: (COLOR_PRIMARIES_MAP_INVERSE[spsInfo.colourPrimaries] as VideoColorPrimaries | undefined) ?? null,
-                            transfer: (TRANSFER_CHARACTERISTICS_MAP_INVERSE[spsInfo.transferCharacteristics] as VideoTransferCharacteristics | undefined) ?? null,
-                            matrix: (MATRIX_COEFFICIENTS_MAP_INVERSE[spsInfo.matrixCoefficients] as VideoMatrixCoefficients | undefined) ?? null,
-                            fullRange: !!spsInfo.fullRangeFlag,
-                        };
-                    }
+                const config = info.avcCodecInfo ?? (info.codecDescription && deserializeAvcDecoderConfigurationRecord(info.codecDescription));
+                const spsInfo = config?.firstSpsInfo;
+                if (spsInfo) {
+                    return {
+                        primaries: (COLOR_PRIMARIES_MAP_INVERSE[spsInfo.colourPrimaries] as VideoColorPrimaries | undefined) ?? null,
+                        transfer: (TRANSFER_CHARACTERISTICS_MAP_INVERSE[spsInfo.transferCharacteristics] as VideoTransferCharacteristics | undefined) ?? null,
+                        matrix: (MATRIX_COEFFICIENTS_MAP_INVERSE[spsInfo.matrixCoefficients] as VideoMatrixCoefficients | undefined) ?? null,
+                        fullRange: !!spsInfo.fullRangeFlag,
+                    };
                 }
             }
             ;

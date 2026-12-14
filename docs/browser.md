@@ -38,7 +38,7 @@ All operations accept `normalizeAudio?: boolean`, which defaults to `false`. The
 | `signal`       | `AbortSignal`                       | Optional. Aborting terminates the Worker, including any synchronous parsing or I/O in progress, and triggers directory cleanup.                                                                      |
 | `onProgress`   | `(progress: RemuxProgress) => void` | Optional. Runs on the calling thread. The Worker throttles `remux` notifications to one per 250 ms and sends phase changes immediately. A thrown error fails the job. Returned promises are ignored. |
 
-If structured cloning of filesystem handles throws `DataCloneError`, the library tries reopening the job directory by path from the Worker's OPFS root. A job using a custom parent directory can use this fallback when its directory resolves within that same OPFS root.
+If the parent's initial `postMessage()` throws `DataCloneError` synchronously, the library retries with a path relative to the Worker's OPFS root. A custom parent directory must be resolvable within that root. If the Worker receives a `messageerror` event, it reports a terminal `DataCloneError` and the parent removes the job directory.
 
 ## `MediaJobResult`
 
@@ -59,9 +59,9 @@ If cancellation and cleanup succeed, the promise rejects with `signal.reason`. J
 function installMediaWorker(scope?: MediaWorkerScope): () => void
 ```
 
-Import from `media-remux/worker` and call once in a dedicated Worker entry point. The scope defaults to the Worker's `globalThis`. Each installation accepts one request. An invalid first message also consumes that slot. The handler sends progress while processing, completion after closing temporary stores, and errors after attempting cleanup.
+Import from `media-remux/worker` and call once in a dedicated Worker entry point. The scope defaults to the Worker's `globalThis`. Each installation accepts one request. A malformed request or a `messageerror` during deserialization consumes that slot and triggers an error response. The handler sends progress while processing, completion after closing temporary stores, and errors after attempting cleanup.
 
-The return value is a synchronous listener removal function. An active job continues running and the parent owns Worker termination. Listener registration errors throw synchronously. Call the installer explicitly to register the listener.
+The returned function removes both listeners synchronously. An active job continues running and the parent owns Worker termination. Listener registration errors throw synchronously. Call the installer explicitly to register the listeners.
 
 ### `MediaWorkerScope`
 
@@ -69,7 +69,7 @@ Use `import type` from `media-remux/worker`. Custom hosts and tests can provide 
 
 | Member                                | Parameters and behavior                                                                                                               |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `addEventListener(type, listener)`    | Registers a `'message'` listener of type `(event: MessageEvent<unknown>) => void` synchronously.                                      |
+| `addEventListener(type, listener)`    | Registers a `'message'` or `'messageerror'` listener of type `(event: MessageEvent<unknown>) => void` synchronously.                  |
 | `removeEventListener(type, listener)` | Removes a listener synchronously using the same event name and function reference.                                                    |
 | `postMessage(message)`                | Sends a structured-cloneable progress, completion, or error response. Returns `void`. The parent receives the message asynchronously. |
 

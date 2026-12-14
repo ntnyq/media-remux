@@ -149,6 +149,35 @@ function tags(bytes: Uint8Array) {
   return entries
 }
 
+test('rejects an FLV PPS extending past the sequence header before writing', async () => {
+  const bytes = Buffer.from(
+    await (await fixture('progressive.flv')).arrayBuffer(),
+  )
+  const entry = tags(bytes).find(tag => tag.type === 9 && tag.packetType === 0)!
+  const config = bytes.subarray(
+    entry.offset + 16,
+    entry.offset + 11 + entry.size,
+  )
+  const ppsCount = 8 + config.readUInt16BE(6)
+
+  expect(config[ppsCount]).toBe(1)
+  config.writeUInt16BE(config.length - ppsCount - 2, ppsCount + 1)
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(new Blob([bytes]), {
+      writable: target.writable,
+      storage: await diskStorage(),
+    }),
+  ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+  expect(target.state).toEqual({
+    writes: [],
+    isClosed: false,
+    isAborted: false,
+  })
+  expect(target.writable.locked).toBe(false)
+})
+
 test('reuses the validated decoder configurations when writing dual-track FLV', async () => {
   const fixtureBlob = await fixture('progressive.flv')
   const bytes = new Uint8Array(await fixtureBlob.arrayBuffer())

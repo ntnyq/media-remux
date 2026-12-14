@@ -7,6 +7,76 @@ import { boxPayloads } from '../helpers/mp4Boxes'
 
 afterEach(() => vi.unstubAllGlobals())
 
+async function webKitAacDescription() {
+  const bytes = Buffer.from(
+    await (await fixture('progressive.mp4')).arrayBuffer(),
+  )
+  const start = bytes.indexOf('esds') - 4
+
+  assert.ok(start > 0)
+
+  // WebKit supplies the ES descriptor without the box header, version or flags.
+  return bytes.subarray(start + 12, start + bytes.readUInt32BE(start))
+}
+
+async function encodeWithDescription(description: Uint8Array<ArrayBuffer>) {
+  vi.stubGlobal(
+    'AudioEncoder',
+    class {
+      state = 'configured'
+      output: AudioEncoderInit['output']
+
+      constructor({ output }: AudioEncoderInit) {
+        this.output = output
+      }
+
+      configure() {}
+      close() {}
+      async flush() {
+        this.output({} as EncodedAudioChunk, {
+          decoderConfig: {
+            codec: 'mp4a.40.2',
+            sampleRate: 48_000,
+            numberOfChannels: 1,
+            description,
+          },
+        })
+      }
+    },
+  )
+
+  async function* inputs() {
+    yield* []
+  }
+
+  const encoded = []
+
+  for await (const chunk of encodeAac(inputs())) {
+    encoded.push(chunk)
+  }
+
+  return encoded
+}
+
+test('extracts the AudioSpecificConfig from a WebKit AAC encoder ES descriptor', async () => {
+  const [encoded] = await encodeWithDescription(await webKitAacDescription())
+
+  expect(encoded?.config).toStrictEqual({
+    codec: 'mp4a.40.2',
+    sampleRate: 48_000,
+    numberOfChannels: 1,
+    description: Uint8Array.of(0x11, 0x88, 0x56, 0xe5, 0x00),
+  })
+})
+
+test('rejects a truncated WebKit AAC encoder ES descriptor', async () => {
+  const description = await webKitAacDescription()
+
+  await expect(
+    encodeWithDescription(description.subarray(0, -1)),
+  ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
+})
+
 test('combines without an encoder when trimming removes all audio', async () => {
   vi.stubGlobal('AudioEncoder', undefined)
   const target = memoryTarget()

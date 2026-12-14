@@ -18,6 +18,7 @@ import type {
   FragmentSampleSortFileKind as SortFileKind,
   FragmentSampleTrack as Track,
 } from '../types'
+import { createStorageQueue } from './storageQueue'
 
 /**
  * Retrieves a timestamp from an in-memory sorted run or loaded sort page.
@@ -63,49 +64,38 @@ export function createDiskFragmentSamples(
   open: (trackId: number, kind: FileKind) => Promise<FragmentSampleFile>,
 ) {
   const tracks = new Map<number, Track>()
-  let queue = Promise.resolve()
-  let failure: { error: unknown } | undefined
-  let disposed = false
-  let disposal: Promise<void> | undefined
+  const { enqueueOperation, dispose } = createStorageQueue(
+    'Sample storage is closed.',
+    closeFiles,
+  )
 
   /**
-   * Serializes sample operations and preserves the first failure for later work.
+   * Closes all files even when an earlier close fails.
    *
-   * @template Result - Successful operation result.
-   * @param operation - Deferred sample operation to run after queued work settles.
-   * @returns A promise resolving to the result or rejecting if the store is closed,
-   * an earlier operation failed, or the supplied operation fails.
+   * @returns A promise resolving once all track state is released.
+   * @throws The first close failure after every file has been attempted.
    */
-  function enqueueOperation<Result>(
-    operation: () => Promise<Result>,
-  ): Promise<Result> {
-    if (disposed) {
-      return Promise.reject(
-        new DOMException('Sample storage is closed.', 'InvalidStateError'),
-      )
+  async function closeFiles() {
+    let closeFailure: { error: unknown } | undefined
+
+    for (const track of tracks.values()) {
+      for (const file of [
+        ...Object.values(track.files),
+        ...Object.values(track.sortFiles ?? {}),
+      ]) {
+        try {
+          await file.close()
+        } catch (error) {
+          closeFailure ??= { error }
+        }
+      }
     }
 
-    const result = (async () => {
-      await queue
+    tracks.clear()
 
-      if (failure) {
-        throw failure.error
-      }
-
-      return operation()
-    })()
-
-    // Capture failures without leaving the queue rejected, so disposal can still
-    // drain it and close files. Later operations rethrow the stored failure.
-    queue = (async () => {
-      try {
-        await result
-      } catch (error) {
-        failure ??= { error }
-      }
-    })()
-
-    return result
+    if (closeFailure) {
+      throw closeFailure.error
+    }
   }
 
   /**
@@ -409,6 +399,34 @@ export function createDiskFragmentSamples(
   }
 
   /**
+   * Reads each descriptor field once, including inherited accessors, so page
+   * writes use exactly the values that passed validation.
+   *
+   * @param sample - Descriptor supplied by the caller.
+   * @param mediaOffset - Logical offset assigned on append or supplied on update.
+   * @returns A validated record with plain data properties.
+   * @throws {RangeError} If a field is invalid.
+   */
+  function captureSample(
+    sample: Omit<FragmentSample, 'mediaOffset'>,
+    mediaOffset: number,
+  ): FragmentSample {
+    const record = {
+      timestamp: sample.timestamp,
+      decodeTimestamp: sample.decodeTimestamp,
+      duration: sample.duration,
+      size: sample.size,
+      type: sample.type,
+      timescaleUnitsToNextSample: sample.timescaleUnitsToNextSample,
+      mediaOffset,
+    }
+
+    assertValidSample(record)
+
+    return record
+  }
+
+  /**
    * Decodes and validates one retained sample's fixed-size descriptor.
    *
    * @param track - Track containing the descriptor record.
@@ -444,33 +462,21 @@ export function createDiskFragmentSamples(
   }
 
   /**
-   * Encodes a descriptor into its cached page, ignoring refinements to released IDs.
+   * Encodes a captured descriptor into its cached page.
    *
    * @param track - Track owning the descriptor cache.
    * @param id - Logical sample ID to update.
    * @param sample - Valid replacement descriptor; payload bytes are not rewritten.
    * @param isNew - Whether this descriptor belongs to a newly appended sample.
-   * @returns A promise resolving after the page is updated and marked dirty, or
-   * immediately when the ID was already released.
+   * @returns A promise resolving after the page is updated and marked dirty.
    * @throws If the retained reference, sample fields, or page I/O are invalid.
    */
-  async function set(
+  async function writeSample(
     track: Track,
     id: number,
     sample: FragmentSample,
     isNew = false,
   ) {
-    if (!isNonnegativeSafeInteger(id)) {
-      throw new RangeError('Invalid sample storage reference.')
-    }
-
-    // A later GOP can refine the previous last duration after its fragment was
-    // already emitted. That old mutation must not resurrect a released record.
-    if (id < track.base) {
-      return
-    }
-
-    assertValidSample(sample)
     const page = await getSamplePage(track, id)
     const view = getSampleView(track, page, id)
 
@@ -561,12 +567,10 @@ export function createDiskFragmentSamples(
     ) {
       return enqueueOperation(async () => {
         const track = await getTrack(trackId)
-        const record = { ...sample, mediaOffset: track.mediaEnd }
-
-        assertValidSample(record)
+        const record = captureSample(sample, track.mediaEnd)
 
         if (
-          data.length !== sample.size ||
+          data.length !== record.size ||
           !Number.isSafeInteger((track.end + 1) * RECORD_SIZE) ||
           !Number.isSafeInteger(track.mediaEnd + data.length)
         ) {
@@ -594,7 +598,7 @@ export function createDiskFragmentSamples(
         track.mediaEnd += data.length
         const id = track.end++
 
-        await set(track, id, record, true)
+        await writeSample(track, id, record, true)
 
         return id
       })
@@ -622,9 +626,21 @@ export function createDiskFragmentSamples(
      * @throws If retained references, descriptor fields, or queued storage work fail.
      */
     set(trackId: number, id: number, sample: FragmentSample) {
-      return enqueueOperation(async () =>
-        set(await getTrack(trackId), id, sample),
-      )
+      return enqueueOperation(async () => {
+        const track = await getTrack(trackId)
+
+        if (!isNonnegativeSafeInteger(id)) {
+          throw new RangeError('Invalid sample storage reference.')
+        }
+
+        // A later GOP can refine the previous duration after its fragment was
+        // emitted. Ignore that update without touching the released descriptor.
+        if (id < track.base) {
+          return
+        }
+
+        await writeSample(track, id, captureSample(sample, sample.mediaOffset))
+      })
     },
 
     /**
@@ -1001,32 +1017,6 @@ export function createDiskFragmentSamples(
      * @returns A promise resolving when all opened files have closed successfully.
      * @throws The first close failure after every opened file has been attempted.
      */
-    dispose() {
-      disposed = true
-
-      return (disposal ??= (async () => {
-        await queue
-        let closeFailure: { error: unknown } | undefined
-
-        for (const track of tracks.values()) {
-          for (const file of [
-            ...Object.values(track.files),
-            ...Object.values(track.sortFiles ?? {}),
-          ]) {
-            try {
-              await file.close()
-            } catch (error) {
-              closeFailure ??= { error }
-            }
-          }
-        }
-
-        tracks.clear()
-
-        if (closeFailure) {
-          throw closeFailure.error
-        }
-      })())
-    },
+    dispose,
   }
 }

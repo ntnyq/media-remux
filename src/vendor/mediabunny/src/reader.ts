@@ -116,6 +116,8 @@ export class Reader {
         })();
     }
 }
+/** Distinguish reads past a parsed field's boundary from failures in the user's source. */
+export class FileSliceBoundsError extends RangeError {}
 export class FileSlice {
     /** The current position in the backing buffer. Do not modify directly, prefer `.skip()` instead. */
     bufferPos: number;
@@ -163,15 +165,15 @@ export class FileSlice {
     }
     /** Creates a new subslice of this slice whose byte range must be contained within this slice. */
     slice(filePos: number, length = this.end - filePos) {
-        if (filePos < this.start || filePos + length > this.end) {
-            throw new RangeError('Slicing outside of original slice.');
+        if (length < 0 || filePos < this.start || filePos + length > this.end) {
+            throw new FileSliceBoundsError('Slicing outside of original slice.');
         }
         return new FileSlice(this.bytes, this.view, this.offset, filePos, filePos + length);
     }
 }
 const checkIsInRange = (slice: FileSlice, bytesToRead: number) => {
     if (bytesToRead < 0 || slice.filePos < slice.start || slice.filePos + bytesToRead > slice.end) {
-        throw new RangeError(`Tried reading [${slice.filePos}, ${slice.filePos + bytesToRead}), but slice is`
+        throw new FileSliceBoundsError(`Tried reading [${slice.filePos}, ${slice.filePos + bytesToRead}), but slice is`
             + ` [${slice.start}, ${slice.end}). This is likely an internal error, please report it alongside the file`
             + ` that caused it.`);
     }

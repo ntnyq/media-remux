@@ -240,6 +240,34 @@ async function verifyNormalizedAudio(context, video, options) {
 
   await verifyEditedAudio(context, options, true)
 
+  const preroll = await fixture('aac-preroll.mkv')
+  const joined = await runMediaJob(
+    {
+      operation: MEDIA_JOB_OPERATION.concat,
+      inputs: [preroll, preroll],
+      normalizeAudio: true,
+    },
+    options,
+  )
+
+  try {
+    const decoded = await context.decodeAudioData(
+      await joined.file.arrayBuffer(),
+    )
+
+    assert(
+      Math.abs(joined.duration - 4.096) < 0.0001 &&
+        Math.abs(decoded.duration - 4.096) < 0.0001,
+      'Normalized MKV playback included AAC preroll',
+    )
+    checks.push({
+      playback: 'mkv-preroll-normalized',
+      duration: decoded.duration,
+    })
+  } finally {
+    await joined.dispose()
+  }
+
   const offsetAudio = await runMediaJob(
     {
       operation: MEDIA_JOB_OPERATION.combine,

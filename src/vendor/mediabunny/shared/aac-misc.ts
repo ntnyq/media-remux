@@ -52,7 +52,7 @@ export const aacFrequencyTable = [
 export const aacChannelMap = [-1, 1, 2, 3, 4, 5, 6, 8];
 // The object types whose config is a GASpecificConfig, except for AAC-LD, for which frameLengthFlag means 480 vs. 512
 const generalAudioObjectTypes = [1, 2, 3, 4, 6, 7, 17, 19, 20, 21, 22];
-/** @internal Missing or truncated AudioSpecificConfig. */
+/** @internal Missing or malformed AudioSpecificConfig. */
 export class InvalidAacDescriptionError extends TypeError {}
 export const parseAacAudioSpecificConfig = (bytes: Uint8Array | null): AacAudioSpecificConfig => {
     if (!bytes || bytes.byteLength < 2) {
@@ -84,21 +84,29 @@ export const parseAacAudioSpecificConfig = (bytes: Uint8Array | null): AacAudioS
     let programConfigElement: AacProgramConfigElement | null = null;
     if (generalAudioObjectTypes.includes(coreObjectType)) {
         frameLength = bitstream.readBits(1) ? 960 : 1024; // frameLengthFlag
+        if (bitstream.readBits(1)) { // dependsOnCoreCoder
+            bitstream.skipBits(14); // coreCoderDelay
+        }
+        const extensionFlag = bitstream.readBits(1);
         if (channelConfiguration === 0) {
-            if (bitstream.readBits(1)) { // dependsOnCoreCoder
-                bitstream.skipBits(14); // coreCoderDelay
-            }
-            bitstream.skipBits(1); // extensionFlag
-            const configStart = bitstream.pos;
             const candidate = readAacProgramConfigElement(bitstream);
             const channelCount = getAacProgramConfigElementChannelCount(candidate);
-            if (bitstream.getBitsLeft() >= 0 && channelCount > 0) {
+            if (channelCount > 0) {
                 programConfigElement = candidate;
                 numberOfChannels = channelCount;
             }
-            else {
-                bitstream.pos = configStart;
+        }
+        if (coreObjectType === 6 || coreObjectType === 20) {
+            bitstream.skipBits(3); // layerNr
+        }
+        if (extensionFlag) {
+            if (coreObjectType === 22) {
+                bitstream.skipBits(16); // numOfSubFrame, layer_length
             }
+            if (coreObjectType === 17 || coreObjectType === 19 || coreObjectType === 20) {
+                bitstream.skipBits(3); // Error resilience flags
+            }
+            bitstream.skipBits(1); // extensionFlag3
         }
     }
     if (objectType !== 5 && objectType !== 29) {
@@ -119,6 +127,11 @@ export const parseAacAudioSpecificConfig = (bytes: Uint8Array | null): AacAudioS
             }
             break;
         }
+    }
+    // Bitstream zero-fills out-of-range reads. Do not interpret those bits as
+    // part of an explicit frequency, object type, or program configuration.
+    if (bitstream.getBitsLeft() < 0) {
+        throw new InvalidAacDescriptionError('Truncated AAC AudioSpecificConfig.');
     }
     if (numberOfChannels !== null && numberOfChannels > 1) {
         // PS only ever upmixes a mono core. A stereo signal means whatever we read was bogus
@@ -145,18 +158,11 @@ const readAacObjectType = (bitstream: Bitstream) => {
 };
 const readAacSamplingFrequency = (bitstream: Bitstream) => {
     const frequencyIndex = bitstream.readBits(4);
-    if (frequencyIndex === 15) {
-        return {
-            frequencyIndex,
-            sampleRate: bitstream.readBits(24),
-        };
+    const sampleRate = frequencyIndex === 15 ? bitstream.readBits(24) : aacFrequencyTable[frequencyIndex];
+    if (!sampleRate) {
+        throw new InvalidAacDescriptionError('Invalid AAC sampling frequency.');
     }
-    return {
-        frequencyIndex,
-        sampleRate: frequencyIndex < aacFrequencyTable.length
-            ? aacFrequencyTable[frequencyIndex]!
-            : null,
-    };
+    return { frequencyIndex, sampleRate };
 };
 export const buildAacAudioSpecificConfig = (config: {
     objectType: number;

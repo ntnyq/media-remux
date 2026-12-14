@@ -205,11 +205,11 @@ function aacDecoderConfig(config: AudioDecoderConfig): AudioDecoderConfig {
     return config
   }
 
-  const { decoderSpecificInfo } = readEsDescriptor(
+  const decoderSpecificInfo = readEsDescriptor(
     FileSlice.tempFromBytes(bytes),
-  )
+  )?.decoderSpecificInfo
 
-  if (!decoderSpecificInfo?.length) {
+  if (!decoderSpecificInfo || decoderSpecificInfo.length < 2) {
     throw createRemuxError(
       REMUX_ERROR_CODE.unsupportedMediaFeature,
       'Native AAC encoder did not report an AudioSpecificConfig.',

@@ -122,6 +122,13 @@ export async function* readMkvBlocks(
       const relativeTimestamp = readI16Be(header)
       const flags = readU8(header)
 
+      if ((flags & 0x08) !== 0) {
+        throw createRemuxError(
+          REMUX_ERROR_CODE.unsupportedMediaFeature,
+          'Invisible MKV blocks cannot be presented in the output.',
+        )
+      }
+
       if (
         group?.hasCodecChanges ||
         (group?.discardPadding &&

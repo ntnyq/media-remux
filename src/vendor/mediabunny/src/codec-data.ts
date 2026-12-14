@@ -161,6 +161,8 @@ export type AvcDecoderConfigurationRecord = {
     lengthSizeMinusOne: number;
     sequenceParameterSets: Uint8Array[];
     pictureParameterSets: Uint8Array[];
+    /** Derived while parsing this record, never serialized into avcC. */
+    firstSpsInfo?: AvcSpsInfo;
     // Fields only for specific profiles:
     chromaFormat: number | null;
     bitDepthLumaMinus8: number | null;
@@ -208,6 +210,7 @@ export const extractAvcDecoderConfigurationRecord = (packetData: Uint8Array): Av
             lengthSizeMinusOne: 3, // Typically 4 bytes for length field
             sequenceParameterSets: spsUnits,
             pictureParameterSets: ppsUnits,
+            firstSpsInfo: spsInfo,
             chromaFormat: hasExtendedData ? spsInfo.chromaFormatIdc : null,
             bitDepthLumaMinus8: hasExtendedData ? spsInfo.bitDepthLumaMinus8 : null,
             bitDepthChromaMinus8: hasExtendedData ? spsInfo.bitDepthChromaMinus8 : null,
@@ -272,72 +275,80 @@ export const serializeAvcDecoderConfigurationRecord = (record: AvcDecoderConfigu
     return new Uint8Array(bytes);
 };
 /** Deserializes an AvcDecoderConfigurationRecord from the format specified in Section 5.3.3.1 of ISO 14496-15. */
-export const deserializeAvcDecoderConfigurationRecord = (data: Uint8Array): AvcDecoderConfigurationRecord | null => {
-    try {
-        const view = toDataView(data);
-        let offset = 0;
-        // Read header
-        const configurationVersion = view.getUint8(offset++);
-        const avcProfileIndication = view.getUint8(offset++);
-        const profileCompatibility = view.getUint8(offset++);
-        const avcLevelIndication = view.getUint8(offset++);
-        const lengthSizeMinusOne = view.getUint8(offset++) & 0x03;
-        const numOfSequenceParameterSets = view.getUint8(offset++) & 0x1F;
-        // Read SPS
-        const sequenceParameterSets: Uint8Array[] = [];
-        for (let i = 0; i < numOfSequenceParameterSets; i++) {
-            const length = view.getUint16(offset, false);
-            offset += 2;
-            sequenceParameterSets.push(data.subarray(offset, offset + length));
-            offset += length;
-        }
-        const numOfPictureParameterSets = view.getUint8(offset++);
-        // Read PPS
-        const pictureParameterSets: Uint8Array[] = [];
-        for (let i = 0; i < numOfPictureParameterSets; i++) {
-            const length = view.getUint16(offset, false);
-            offset += 2;
-            pictureParameterSets.push(data.subarray(offset, offset + length));
-            offset += length;
-        }
-        const record: AvcDecoderConfigurationRecord = {
-            configurationVersion,
-            avcProfileIndication,
-            profileCompatibility,
-            avcLevelIndication,
-            lengthSizeMinusOne,
-            sequenceParameterSets,
-            pictureParameterSets,
-            chromaFormat: null,
-            bitDepthLumaMinus8: null,
-            bitDepthChromaMinus8: null,
-            sequenceParameterSetExt: null,
-        };
-        // Check if there are extended profile fields
-        if (avcProfileHasExtendedConfigurationData(avcProfileIndication) && offset + 4 <= data.length) {
-            const chromaFormat = view.getUint8(offset++) & 0x03;
-            const bitDepthLumaMinus8 = view.getUint8(offset++) & 0x07;
-            const bitDepthChromaMinus8 = view.getUint8(offset++) & 0x07;
-            const numOfSequenceParameterSetExt = view.getUint8(offset++);
-            record.chromaFormat = chromaFormat;
-            record.bitDepthLumaMinus8 = bitDepthLumaMinus8;
-            record.bitDepthChromaMinus8 = bitDepthChromaMinus8;
-            // Read SPS Ext
-            const sequenceParameterSetExt: Uint8Array[] = [];
-            for (let i = 0; i < numOfSequenceParameterSetExt; i++) {
-                const length = view.getUint16(offset, false);
-                offset += 2;
-                sequenceParameterSetExt.push(data.subarray(offset, offset + length));
-                offset += length;
-            }
-            record.sequenceParameterSetExt = sequenceParameterSetExt;
-        }
-        return record;
-    }
-    catch (error) {
-        Logging._error('Error deserializing AVC Decoder Configuration Record:', error);
+export const deserializeAvcDecoderConfigurationRecord = (data: Uint8Array, allowInBandSps = false): AvcDecoderConfigurationRecord | null => {
+    if (data.length < 7 || data[0] !== 1) {
         return null;
     }
+    const view = toDataView(data);
+    let offset = 6;
+    // A subarray silently clamps an oversized end, including for the last PPS.
+    const readParameterSets = (count: number, type: AvcNalUnitType) => {
+        const sets: Uint8Array[] = [];
+        for (let i = 0; i < count; i++) {
+            if (offset + 2 > data.length) {
+                return null;
+            }
+            const length = view.getUint16(offset, false);
+            offset += 2;
+            if (length < 2 || offset + length > data.length) {
+                return null;
+            }
+            const header = data[offset]!;
+            if ((header & 0x80) !== 0 || extractNalUnitTypeForAvc(header) !== type) {
+                return null;
+            }
+            sets.push(data.subarray(offset, offset + length));
+            offset += length;
+        }
+        return sets;
+    };
+    const sequenceParameterSets = readParameterSets(data[5]! & 0x1F, AvcNalUnitType.SPS);
+    if (!sequenceParameterSets || offset >= data.length) {
+        return null;
+    }
+    const pictureParameterSets = readParameterSets(data[offset++]!, AvcNalUnitType.PPS);
+    if (!pictureParameterSets) {
+        return null;
+    }
+    const record: AvcDecoderConfigurationRecord = {
+        configurationVersion: data[0],
+        avcProfileIndication: data[1]!,
+        profileCompatibility: data[2]!,
+        avcLevelIndication: data[3]!,
+        lengthSizeMinusOne: data[4]! & 0x03,
+        sequenceParameterSets,
+        pictureParameterSets,
+        chromaFormat: null,
+        bitDepthLumaMinus8: null,
+        bitDepthChromaMinus8: null,
+        sequenceParameterSetExt: null,
+    };
+    // Older high-profile records omit the entire extension.
+    if (offset < data.length && avcProfileHasExtendedConfigurationData(record.avcProfileIndication)) {
+        if (offset + 4 > data.length) {
+            return null;
+        }
+        record.chromaFormat = data[offset++]! & 0x03;
+        record.bitDepthLumaMinus8 = data[offset++]! & 0x07;
+        record.bitDepthChromaMinus8 = data[offset++]! & 0x07;
+        record.sequenceParameterSetExt = readParameterSets(data[offset++]!, AvcNalUnitType.SPS_EXT);
+        if (!record.sequenceParameterSetExt) {
+            return null;
+        }
+    }
+    if (offset !== data.length) {
+        return null;
+    }
+    const chromaFormats = new Map<number, number>();
+    for (const sps of sequenceParameterSets) {
+        const info = parseAvcSps(sps);
+        if (!info) {
+            return null;
+        }
+        record.firstSpsInfo ??= info;
+        chromaFormats.set(info.spsId, info.chromaFormatIdc);
+    }
+    return pictureParameterSets.every(pps => isCompleteAvcPps(pps, chromaFormats, allowInBandSps)) ? record : null;
 };
 const avcProfileHasExtendedConfigurationData = (profileIdc: number) => {
     // ISO 14496-15 excludes Baseline, Main, and Extended profiles.
@@ -345,6 +356,7 @@ const avcProfileHasExtendedConfigurationData = (profileIdc: number) => {
 };
 export type AvcSpsInfo = {
     emulationUnpreventedBytes: Uint8Array;
+    spsId: number;
     profileIdc: number;
     constraintFlags: number;
     levelIdc: number;
@@ -385,6 +397,105 @@ const AVC_HEVC_ASPECT_RATIO_IDC_TABLE: Partial<Record<number, Rational>> = {
     15: { num: 3, den: 2 },
     16: { num: 2, den: 1 },
 };
+/** Index of rbsp_stop_one_bit, ignoring the alignment bits and Annex B trailing zero bytes. */
+const avcRbspEnd = (bytes: Uint8Array) => {
+    let length = bytes.length;
+    while (length && bytes[length - 1] === 0) {
+        length--;
+    }
+    if (!length) {
+        return -1;
+    }
+    let end = length * 8 - 1;
+    for (let last = bytes[length - 1]!; !(last & 1); last >>= 1) {
+        end--;
+    }
+    return end;
+};
+/** Scaling lists have the same syntax in sequence and picture parameter sets. */
+const skipAvcScalingLists = (bits: Bitstream, count: number) => {
+    for (let i = 0; i < count; i++) {
+        if (bits.readBits(1)) {
+            let scale = 8;
+            for (let j = 0; scale !== 0 && j < (i < 6 ? 16 : 64); j++) {
+                scale = (scale + readSignedExpGolomb(bits) + 256) % 256;
+            }
+        }
+    }
+};
+/** Check the PPS syntax against its own RBSP, including any optional extension. */
+const isCompleteAvcPps = (pps: Uint8Array, chromaFormats: Map<number, number>, allowInBandSps: boolean) => {
+    try {
+        const bits = new Bitstream(removeEmulationPreventionBytes(pps));
+        const end = avcRbspEnd(bits.bytes);
+        bits.seekToByte(1);
+        const ppsId = readExpGolomb(bits);
+        const spsId = readExpGolomb(bits);
+        const chroma = chromaFormats.get(spsId);
+        if (ppsId > 255 || spsId > 31 || (!allowInBandSps && chroma === undefined)) {
+            return false;
+        }
+        bits.skipBits(2); // entropy_coding_mode_flag, bottom_field_pic_order_in_frame_present_flag
+        const groups = readExpGolomb(bits) + 1;
+        if (groups > 8) {
+            return false;
+        }
+        if (groups > 1) {
+            const mapType = readExpGolomb(bits);
+            if (mapType === 0 || mapType === 2) {
+                const fields = mapType === 0 ? groups : 2 * (groups - 1);
+                for (let i = 0; i < fields; i++) {
+                    readExpGolomb(bits); // Run lengths or rectangle coordinates.
+                }
+            }
+            else if (mapType >= 3 && mapType <= 5) {
+                bits.skipBits(1);
+                readExpGolomb(bits); // slice_group_change_rate_minus1
+            }
+            else if (mapType === 6) {
+                const units = readExpGolomb(bits) + 1;
+                bits.skipBits(units * Math.ceil(Math.log2(groups)));
+            }
+            else if (mapType !== 1) {
+                return false;
+            }
+        }
+        readExpGolomb(bits); // num_ref_idx_l0_default_active_minus1
+        readExpGolomb(bits); // num_ref_idx_l1_default_active_minus1
+        bits.skipBits(3); // weighted_pred_flag, weighted_bipred_idc
+        readSignedExpGolomb(bits); // pic_init_qp_minus26
+        readSignedExpGolomb(bits); // pic_init_qs_minus26
+        readSignedExpGolomb(bits); // chroma_qp_index_offset
+        bits.skipBits(3); // Deblocking, constrained intra prediction, redundant picture count.
+        if (bits.pos >= end) {
+            return bits.pos === end;
+        }
+        const transform8x8 = bits.readBits(1);
+        const hasMatrix = bits.readBits(1);
+        const checkExtension = (count: number) => {
+            const extension = bits.clone();
+            try {
+                skipAvcScalingLists(extension, count);
+                readSignedExpGolomb(extension); // second_chroma_qp_index_offset
+                return extension.pos === end;
+            }
+            catch {
+                return false;
+            }
+        };
+        if (!hasMatrix || !transform8x8) {
+            return checkExtension(hasMatrix ? 6 : 0);
+        }
+        // An avc3 SPS can be in-band. Check each possible layout independently.
+        if (chroma === undefined) {
+            return checkExtension(8) || checkExtension(12);
+        }
+        return checkExtension(chroma === 3 ? 12 : 8);
+    }
+    catch {
+        return false; // Truncated exponential-Golomb code.
+    }
+};
 /** Parses an AVC SPS (Sequence Parameter Set) to extract basic information. */
 export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
     try {
@@ -399,7 +510,10 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
         const profileIdc = bitstream.readAlignedByte();
         const constraintFlags = bitstream.readAlignedByte();
         const levelIdc = bitstream.readAlignedByte();
-        readExpGolomb(bitstream); // seq_parameter_set_id
+        const spsId = readExpGolomb(bitstream);
+        if (spsId > 31) {
+            return null;
+        }
         // "When chroma_format_idc is not present, it shall be inferred to be equal to 1 (4:2:0 chroma format)."
         let chromaFormatIdc = 1;
         // "When bit_depth_luma_minus8 is not present, it shall be inferred to be equal to 0.""
@@ -432,21 +546,7 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
             bitstream.skipBits(1); // qpprime_y_zero_transform_bypass_flag
             const seqScalingMatrixPresentFlag = bitstream.readBits(1);
             if (seqScalingMatrixPresentFlag) {
-                for (let i = 0; i < (chromaFormatIdc !== 3 ? 8 : 12); i++) {
-                    const seqScalingListPresentFlag = bitstream.readBits(1);
-                    if (seqScalingListPresentFlag) {
-                        const sizeOfScalingList = i < 6 ? 16 : 64;
-                        let lastScale = 8;
-                        let nextScale = 8;
-                        for (let j = 0; j < sizeOfScalingList; j++) {
-                            if (nextScale !== 0) {
-                                const deltaScale = readSignedExpGolomb(bitstream);
-                                nextScale = (lastScale + deltaScale + 256) % 256;
-                            }
-                            lastScale = nextScale === 0 ? lastScale : nextScale;
-                        }
-                    }
-                }
+                skipAvcScalingLists(bitstream, chromaFormatIdc === 3 ? 12 : 8);
             }
         }
         readExpGolomb(bitstream); // log2_max_frame_num_minus4
@@ -459,6 +559,9 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
             readSignedExpGolomb(bitstream); // offset_for_non_ref_pic
             readSignedExpGolomb(bitstream); // offset_for_top_to_bottom_field
             const numRefFramesInPicOrderCntCycle = readExpGolomb(bitstream);
+            if (numRefFramesInPicOrderCntCycle > 255) {
+                return null;
+            }
             for (let i = 0; i < numRefFramesInPicOrderCntCycle; i++) {
                 readSignedExpGolomb(bitstream); // offset_for_ref_frame[i]
             }
@@ -584,6 +687,10 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
                 maxDecFrameBuffering = Math.min(readExpGolomb(bitstream), 16);
             }
         }
+        // Bitstream pads reads past the buffer with zeroes. Only accept a complete SPS.
+        if (bitstream.pos !== avcRbspEnd(emulationUnpreventedBytes)) {
+            return null;
+        }
         if (numReorderFrames === null) {
             assert(maxDecFrameBuffering === null);
             const constraintSet3Flag = constraintFlags & 0b00010000;
@@ -612,6 +719,7 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
         assert(maxDecFrameBuffering !== null);
         return {
             emulationUnpreventedBytes,
+            spsId,
             profileIdc,
             constraintFlags,
             levelIdc,
@@ -642,6 +750,9 @@ export const parseAvcSps = (sps: Uint8Array): AvcSpsInfo | null => {
 };
 const skipAvcHrdParameters = (bitstream: Bitstream) => {
     const cpb_cnt_minus1 = readExpGolomb(bitstream);
+    if (cpb_cnt_minus1 > 31) {
+        throw new RangeError('Invalid AVC HRD CPB count.');
+    }
     bitstream.skipBits(4); // bit_rate_scale
     bitstream.skipBits(4); // cpb_size_scale
     for (let i = 0; i <= cpb_cnt_minus1; i++) {

@@ -200,6 +200,24 @@ test('honors write backpressure and closes after already queued operations', asy
   stored = new Uint8Array(0)
 })
 
+test('skips queued work after a failure and shares disposal while draining', async () => {
+  const writeError = new Error('Write failed')
+  const backing = files({ writeError })
+  const store = createDiskFragmentIndex(backing.open)
+  const first = store.append(1, new Uint8Array(65_536))
+  const second = store.append(2, Uint8Array.of(1))
+  const disposal = store.dispose()
+
+  assert.equal(store.dispose(), disposal)
+  await Promise.all([
+    assert.rejects(first, error => error === writeError),
+    assert.rejects(second, error => error === writeError),
+    disposal,
+  ])
+  assert.equal(backing.records.get(1)?.closes, 1)
+  assert.equal(backing.records.has(2), false)
+})
+
 test.each(['write', 'read', 'seal'] as const)(
   'preserves disk %s errors and still closes every opened track',
   async operation => {

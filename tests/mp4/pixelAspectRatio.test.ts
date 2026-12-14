@@ -2,6 +2,63 @@ import { expect, test } from 'vitest'
 import { concatMedia, remuxMedia } from '../../src'
 import { diskStorage, fixture, memoryTarget, packets } from '../helpers/media'
 
+test.each([
+  ['empty', 8, 1, 1],
+  ['missing vertical spacing', 12, 1, 1],
+  ['oversized', 36, 1, 1],
+  ['zero horizontal spacing', 16, 0, 1],
+  ['zero vertical spacing', 16, 1, 0],
+] as const)(
+  'rejects malformed pasp (%s) only on a selected video track',
+  async (_variant, size, numerator, denominator) => {
+    const source = await fixture('progressive.mp4')
+    const bytes = Buffer.from(await source.arrayBuffer())
+    const pasp = bytes.indexOf('pasp') - 4
+
+    expect(pasp).toBeGreaterThan(0)
+    expect(bytes.readUInt32BE(pasp)).toBe(16)
+    expect(bytes.toString('ascii', pasp + 20, pasp + 24)).toBe('btrt')
+    expect(bytes.readUInt32BE(pasp + 16)).toBe(20)
+    bytes.writeUInt32BE(size, pasp)
+    bytes.writeUInt32BE(numerator, pasp + 8)
+    bytes.writeUInt32BE(denominator, pasp + 12)
+
+    if (size < 16) {
+      // A following free box must never supply either missing pasp field.
+      bytes.writeUInt32BE(size === 8 ? 8 : 36 - size, pasp + size)
+      bytes.write('free', pasp + size + 4, 'ascii')
+    }
+
+    const input = new Blob([bytes])
+    const target = memoryTarget()
+
+    await expect(
+      remuxMedia(input, {
+        writable: target.writable,
+        storage: await diskStorage(),
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('pasp'),
+    })
+    expect(target.state).toEqual({
+      writes: [],
+      isClosed: false,
+      isAborted: false,
+    })
+    expect(target.writable.locked).toBe(false)
+
+    await remuxMedia(input, {
+      tracks: 'audio',
+      writable: target.writable,
+      storage: await diskStorage(),
+    })
+    expect(await packets(target.blob(), 'audio')).toStrictEqual(
+      await packets(source, 'audio', { applyAudioEdit: true }),
+    )
+  },
+)
+
 test('preserves a 32-bit pixel aspect ratio with large coprime coded dimensions', async () => {
   const original = await fixture('video.mp4')
   const bytes = Buffer.from(await original.arrayBuffer())
@@ -109,9 +166,14 @@ test.each([
   },
 )
 
-test.each(['after-avcC', 'before-avcC'] as const)(
-  'keeps an explicit pasp override exact when it appears %s',
-  async order => {
+test.each([
+  ['after-avcC', 7, 5],
+  ['before-avcC', 7, 5],
+  ['after-avcC', 1, 1],
+  ['before-avcC', 1, 1],
+] as const)(
+  'keeps an explicit pasp override %s at %i/%i through remux and concat',
+  async (order, numerator, denominator) => {
     const target = memoryTarget()
 
     await remuxMedia(await fixture('sar-4-3.flv'), {
@@ -122,8 +184,8 @@ test.each(['after-avcC', 'before-avcC'] as const)(
     const pasp = bytes.indexOf('pasp') - 4
 
     expect(pasp).toBeGreaterThan(0)
-    bytes.writeUInt32BE(7, pasp + 8)
-    bytes.writeUInt32BE(5, pasp + 12)
+    bytes.writeUInt32BE(numerator, pasp + 8)
+    bytes.writeUInt32BE(denominator, pasp + 12)
     const avcC = bytes.indexOf('avcC') - 4
 
     expect(avcC).toBeGreaterThan(0)
@@ -140,14 +202,25 @@ test.each(['after-avcC', 'before-avcC'] as const)(
       ])
     }
 
+    const input = new Blob([bytes])
     const remuxed = memoryTarget()
+    const expected = [numerator, denominator]
 
-    await remuxMedia(new Blob([bytes]), {
+    await remuxMedia(input, {
       writable: remuxed.writable,
       storage: await diskStorage(),
     })
-    await expect(readPixelAspectRatio(remuxed.blob())).resolves.toStrictEqual([
-      7, 5,
-    ])
+    await expect(readPixelAspectRatio(remuxed.blob())).resolves.toStrictEqual(
+      expected,
+    )
+    const concatenated = memoryTarget()
+
+    await concatMedia([input, remuxed.blob()], {
+      writable: concatenated.writable,
+      storage: await diskStorage(),
+    })
+    await expect(
+      readPixelAspectRatio(concatenated.blob()),
+    ).resolves.toStrictEqual(expected)
   },
 )

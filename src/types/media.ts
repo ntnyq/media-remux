@@ -45,7 +45,8 @@ export interface AudioPacketTrack extends PacketTrackReader {
   config: AudioDecoderConfig
 
   /**
-   * First playable position in an MP4 audio edit, in packet timeline seconds.
+   * First playable position in packet timeline seconds, from an MP4 edit or
+   * the Matroska segment's zero boundary after applying CodecDelay.
    */
   audioEditStart?: number
 }

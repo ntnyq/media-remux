@@ -292,7 +292,7 @@ async function openAudioTrack(
 function avcDescription(data: Uint8Array) {
   const record = extractAvcDecoderConfigurationRecord(data)
 
-  if (!record) {
+  if (!record?.firstSpsInfo) {
     throw new InvalidMpegTsError(
       'Missing MPEG-TS AVC SPS or PPS at the start of the input.',
     )
@@ -300,12 +300,11 @@ function avcDescription(data: Uint8Array) {
 
   const description = serializeAvcDecoderConfigurationRecord(record)
   const config = avcDecoderConfig(description, 'MPEG-TS')
-  const sps = parseAvcSps(record.sequenceParameterSets[0]!)!
 
   return {
     config: { ...config, codec: config.codec.replace('avc1.', 'avc3.') },
     record,
-    sps,
+    sps: record.firstSpsInfo,
   }
 }
 
@@ -472,21 +471,16 @@ async function openVideoTrack(
       function takePacket() {
         const current = pending.shift()!
         let nextPts = Infinity
-        let priorPts = -Infinity
 
         for (const pts of previousPts) {
           if (pts > current.pts) {
             nextPts = Math.min(nextPts, pts)
-          } else if (pts < current.pts) {
-            priorPts = Math.max(priorPts, pts)
           }
         }
 
         for (const { pts } of pending) {
           if (pts > current.pts) {
             nextPts = Math.min(nextPts, pts)
-          } else if (pts < current.pts) {
-            priorPts = Math.max(priorPts, pts)
           }
         }
 
@@ -494,12 +488,10 @@ async function openVideoTrack(
           decodeDuration = pending[0].dts - current.dts
         }
 
+        // MP4 uses the sample's decode duration at the presentation end.
+        // With reordered VFR pictures the preceding PTS gap can differ.
         const duration =
-          nextPts < Infinity
-            ? nextPts - current.pts
-            : priorPts > -Infinity
-              ? current.pts - priorPts
-              : decodeDuration
+          nextPts < Infinity ? nextPts - current.pts : decodeDuration
 
         previousPts.push(current.pts)
 

@@ -9,6 +9,7 @@ import {
   REMUX_TRACK_SELECTION,
 } from '../constants'
 import type {
+  AudioPacketTrack,
   CombineTimeline,
   RemuxOptions,
   DecodeTimeline,
@@ -25,6 +26,7 @@ import {
 import { resolveIsobmffColorInformation } from '../vendor/mediabunny/src/isobmff/isobmff-misc'
 import { simplifyRational } from '../vendor/mediabunny/src/misc'
 import type { Rational } from '../vendor/mediabunny/src/misc'
+import type { EncodedPacket } from '../vendor/mediabunny/src/packet'
 
 /**
  * Selects tracks by kind and returns them in video-before-audio order without
@@ -176,6 +178,68 @@ export function areTracksCompatible(
 }
 
 /**
+ * Applies a container's audio start boundary to a candidate leading packet.
+ *
+ * @param packet - Next candidate in decode order.
+ * @param editStart - First playable source timestamp, if the container sets one.
+ * @param allowPartial - Whether the output can hide a partial packet or trim its PCM.
+ * @returns The first audible timestamp, or undefined to discard the whole packet.
+ * @throws If a later copy splice would expose samples before the boundary.
+ */
+function audioPresentationStart(
+  packet: EncodedPacket,
+  editStart: number | undefined,
+  allowPartial: boolean,
+): number | undefined {
+  if (isUndefined(editStart) || packet.timestamp >= editStart) {
+    return packet.timestamp
+  }
+
+  const duration = Math.min(
+    packet.duration,
+    packet.sideData.decodeDuration ?? packet.duration,
+  )
+
+  if (packet.timestamp + duration <= editStart + 1e-9) {
+    return undefined
+  }
+
+  if (!allowPartial) {
+    throw createRemuxError(
+      REMUX_ERROR_CODE.unsupportedMediaFeature,
+      'Trimming part of the first audio packet in a later segment requires normalizeAudio.',
+    )
+  }
+
+  return editStart
+}
+
+/**
+ * Checks that the retained MP3 data can be decoded without the discarded prefix.
+ *
+ * @param track - Source audio track to inspect in copy mode.
+ * @param skipped - Number of leading audio packets removed by trimming.
+ * @returns A promise resolving when the first retained frame is independent.
+ * @throws If the first retained frame needs earlier data or reading fails.
+ */
+async function validateMp3Cut(track: AudioPacketTrack, skipped: number) {
+  const retained = track.packets(false, skipped)
+
+  try {
+    const first = await retained.next()
+
+    if (first.done || !isIndependentMp3Frame(first.value.data)) {
+      throw createRemuxError(
+        REMUX_ERROR_CODE.unsupportedMediaFeature,
+        'The first retained MP3 frame requires preceding audio data. Use normalizeAudio to trim this track.',
+      )
+    }
+  } finally {
+    await retained.return()
+  }
+}
+
+/**
  * Scans packet metadata to validate tracks and determine their shared timeline.
  * Video must start with a keyframe. H.264 MP4 with leading delta packets can
  * advance to a verified IDR, skipping earlier audio on the same timeline.
@@ -217,11 +281,23 @@ export async function inspectTracks(
   // source timestamps, where a large offset can round away packet timing.
   const commonOffset = Math.min(videoOffset, audioOffset)
 
-  for (const [index, track] of tracks.entries()) {
+  /**
+   * Accumulates the bounds of one track in source time before alignment.
+   *
+   * @param track - Source track to scan in decode order.
+   * @param index - Output track position for the decode clock.
+   * @param manualOffset - Shift used to compare A/V timestamps at a video cut.
+   * @returns A promise resolving to the retained time range and packet counts.
+   * @throws If a packet is invalid or the track cannot be trimmed as requested.
+   */
+  async function inspectTrack(
+    track: PacketTrack,
+    index: number,
+    manualOffset: number,
+  ) {
     const isVideo = track.kind === MEDIA_TRACK_KIND.video
     const processesAudio =
       normalizeAudio && track.kind === MEDIA_TRACK_KIND.audio
-    const manualOffset = (isVideo ? videoOffset : audioOffset) - commonOffset
     let count = 0
     let skipped = 0
     let trackStart = Infinity
@@ -292,44 +368,21 @@ export async function inspectTracks(
       let presentationStart = packet.timestamp
 
       if (count === 0 && track.kind === MEDIA_TRACK_KIND.audio) {
-        const { audioEditStart } = track
+        const audibleStart = audioPresentationStart(
+          packet,
+          track.audioEditStart,
+          processesAudio || isFirstSegment,
+        )
 
-        if (!isUndefined(audioEditStart) && packet.timestamp < audioEditStart) {
-          const duration = Math.min(
-            packet.duration,
-            packet.sideData.decodeDuration ?? packet.duration,
-          )
-
-          if (packet.timestamp + duration <= audioEditStart + 1e-9) {
-            skipped++
-            continue
-          }
-
-          if (!processesAudio && !isFirstSegment) {
-            throw createRemuxError(
-              REMUX_ERROR_CODE.unsupportedMediaFeature,
-              'An MP4 audio edit that starts inside a packet in a later segment requires normalizeAudio.',
-            )
-          }
-
-          presentationStart = audioEditStart
+        if (isUndefined(audibleStart)) {
+          skipped++
+          continue
         }
 
+        presentationStart = audibleStart
+
         if (!processesAudio && skipped > 0 && track.codec === MEDIA_CODEC.mp3) {
-          const retained = track.packets(false, skipped)
-
-          try {
-            const first = await retained.next()
-
-            if (first.done || !isIndependentMp3Frame(first.value.data)) {
-              throw createRemuxError(
-                REMUX_ERROR_CODE.unsupportedMediaFeature,
-                'The first retained MP3 frame requires preceding audio data. Use normalizeAudio to trim this track.',
-              )
-            }
-          } finally {
-            await retained.return()
-          }
+          await validateMp3Cut(track, skipped)
         }
       }
 
@@ -348,21 +401,18 @@ export async function inspectTracks(
 
       maxTimestamp = Math.max(maxTimestamp, packet.timestamp)
 
-      if (processesAudio) {
-        audioRange ??= { start: presentationStart, end: -Infinity }
-        audioRange.end = Math.max(
-          audioRange.end,
-          packet.timestamp + packet.duration,
-        )
-      } else {
-        decodeTimeline?.addPacket(index, packet, presentationStart)
-      }
-
       // B-frame presentation timestamps can arrive out of order. Inspect every
       // packet rather than treating the first decoded packet as the start.
       trackStart = Math.min(trackStart, presentationStart)
       trackEnd = Math.max(trackEnd, packet.timestamp + packet.duration)
       count++
+
+      if (processesAudio) {
+        audioRange ??= { start: presentationStart, end: -Infinity }
+        audioRange.end = Math.max(audioRange.end, trackEnd)
+      } else {
+        decodeTimeline?.addPacket(index, packet, presentationStart)
+      }
     }
 
     if (count + skipped === 0 || !isUndefined(firstVideoSequence)) {
@@ -371,6 +421,19 @@ export async function inspectTracks(
         `The ${track.kind} track has no packets.`,
       )
     }
+
+    return { trackStart, trackEnd, count, skipped }
+  }
+
+  for (const [index, track] of tracks.entries()) {
+    const manualOffset =
+      (track.kind === MEDIA_TRACK_KIND.video ? videoOffset : audioOffset) -
+      commonOffset
+    const { trackStart, trackEnd, count, skipped } = await inspectTrack(
+      track,
+      index,
+      manualOffset,
+    )
 
     unshiftedStart = Math.min(unshiftedStart, trackStart)
 

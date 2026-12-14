@@ -217,17 +217,10 @@ export async function openMp4Input(
 
           const config = await track.getDecoderConfig()
 
-          if (!config) {
+          if (!config?.description?.byteLength) {
             throw createRemuxError(
               REMUX_ERROR_CODE.invalidInput,
               'Missing decoder configuration.',
-            )
-          }
-
-          if (codec !== MEDIA_CODEC.avc && !config.description?.byteLength) {
-            throw createRemuxError(
-              REMUX_ERROR_CODE.invalidInput,
-              `Missing ${codec === MEDIA_CODEC.hevc ? 'hvcC' : 'av1C'} configuration in MP4 video track.`,
             )
           }
 

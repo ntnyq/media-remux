@@ -6,6 +6,7 @@ import type {
   FragmentStoreFile,
   FragmentTrackFile as TrackFile,
 } from '../types'
+import { createStorageQueue } from './storageQueue'
 
 /**
  * Keeps one write page per track and serializes I/O with caller backpressure.
@@ -31,55 +32,39 @@ export function createDiskFragmentStore(
   open: (trackId: number) => Promise<FragmentStoreFile>,
 ) {
   const tracks = new Map<number, TrackFile>()
-  let queue = Promise.resolve()
-  let failure: { error: unknown } | undefined
-  let disposed = false
-  let disposal: Promise<void> | undefined
+  const { enqueueOperation, dispose } = createStorageQueue(
+    'Fragment storage is closed.',
+    closeFiles,
+  )
+
+  /**
+   * Closes all files even when an earlier close fails.
+   *
+   * @returns A promise resolving once all track state is released.
+   * @throws The first close failure after every file has been attempted.
+   */
+  async function closeFiles() {
+    let closeFailure: { error: unknown } | undefined
+
+    for (const track of tracks.values()) {
+      try {
+        await track.file.close()
+      } catch (error) {
+        closeFailure ??= { error }
+      }
+    }
+
+    tracks.clear()
+
+    if (closeFailure) {
+      throw closeFailure.error
+    }
+  }
 
   function assertTrackId(trackId: number) {
     if (!isInteger(trackId) || trackId < 1 || trackId > 0xff_ff_ff_ff) {
       throw new RangeError('Invalid fragment track id.')
     }
-  }
-
-  /**
-   * Serializes storage work and records the first failure for later operations.
-   *
-   * @template Result - Successful operation result.
-   * @param operation - Deferred work to run after previously queued work settles.
-   * @returns A promise resolving to the operation result or rejecting if the store
-   * is disposed, an earlier operation failed, or this operation fails.
-   */
-  function enqueueOperation<Result>(
-    operation: () => Promise<Result>,
-  ): Promise<Result> {
-    if (disposed) {
-      return Promise.reject(
-        new DOMException('Fragment storage is closed.', 'InvalidStateError'),
-      )
-    }
-
-    const result = (async () => {
-      await queue
-
-      if (failure) {
-        throw failure.error
-      }
-
-      return operation()
-    })()
-
-    // Keep the queue drainable for disposal while preserving the first failure
-    // for later operations; a failed write must not be followed by more writes.
-    queue = (async () => {
-      try {
-        await result
-      } catch (error) {
-        failure ??= { error }
-      }
-    })()
-
-    return result
   }
 
   /**
@@ -259,27 +244,6 @@ export function createDiskFragmentStore(
      * @returns A promise resolving when every file closes successfully.
      * @throws The first file-close failure after all files have been attempted.
      */
-    dispose() {
-      disposed = true
-
-      return (disposal ??= (async () => {
-        await queue
-        let closeFailure: { error: unknown } | undefined
-
-        for (const track of tracks.values()) {
-          try {
-            await track.file.close()
-          } catch (error) {
-            closeFailure ??= { error }
-          }
-        }
-
-        tracks.clear()
-
-        if (closeFailure) {
-          throw closeFailure.error
-        }
-      })())
-    },
+    dispose,
   }
 }

@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import { expect, test, vi } from 'vitest'
 import {
   combineTracks,
+  concatMedia,
   remuxMedia,
   type RemuxInput,
   type RemuxTrackSelection,
@@ -192,6 +193,34 @@ async function remux(input: RemuxInput, tracks?: RemuxTrackSelection) {
 
   return { result, output: target.blob() }
 }
+
+test('preserves the last presented VFR frame across TS remuxes and concatenation', async () => {
+  const input = await fixture('vfr-bframes.mpegts')
+  // The fifth decoded picture has the highest PTS (3.6 s from the start).
+  // Its DTS advances by 0.5 s, while the previous PTS interval is 1.1 s.
+  const single = await remux(input)
+
+  expect(single.result.duration).toBeCloseTo(4.1, 6)
+  expect((await remux(single.output)).result.duration).toBeCloseTo(4.1, 6)
+
+  const target = memoryTarget()
+  const joined = await concatMedia([input, input], {
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  const repeated = await remux(target.blob())
+
+  expect(joined.duration).toBeCloseTo(8.2, 6)
+  expect(repeated.result.duration).toBeCloseTo(8.2, 6)
+
+  for (const output of [target.blob(), repeated.output]) {
+    const video = await packets(output, 'video')
+
+    expect(video).toHaveLength(14)
+    expect(video[4]!.timestamp + video[4]!.duration).toBeCloseTo(4.1, 6)
+    expect(video[7]!.timestamp).toBeCloseTo(4.1, 6)
+  }
+})
 
 test('remuxes explicitly switched AVC renditions on the original A/V presentation clock', async () => {
   const blob = await fixture('rendition-switch.mpegts')

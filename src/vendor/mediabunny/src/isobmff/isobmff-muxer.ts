@@ -12,7 +12,7 @@ import { Output, OutputAudioTrack, OutputSubtitleTrack, OutputTrack, OutputVideo
 import { Writer } from '../writer';
 import { BufferTarget } from '../target';
 import { assert, computeRationalApproximation, last, promiseWithResolvers, type Rational, simplifyRational } from '../misc';
-import { type IsobmffOutputFormatOptions, IsobmffOutputFormat, MovOutputFormat, CmafOutputFormat } from '../output-format';
+import { type IsobmffOutputFormatOptions, type IsobmffStoredSample, IsobmffOutputFormat, MovOutputFormat, CmafOutputFormat } from '../output-format';
 import { inlineTimestampRegex, type SubtitleConfig, type SubtitleCue, type SubtitleMetadata } from '../subtitles';
 import { aacChannelMap, aacFrequencyTable, type AacProgramConfigElement, buildAacAudioSpecificConfig, getAacProgramConfigElementChannelCount, readAdtsProgramConfigElement } from '../../shared/aac-misc';
 import { parsePcmCodec, PCM_AUDIO_CODECS, type PcmAudioCodec, type SubtitleCodec, validateAudioChunkMetadata, validateSubtitleMetadata, validateVideoChunkMetadata } from '../codec';
@@ -39,6 +39,18 @@ export type Sample = {
     /** Only needed until the sample is assigned to a stored GOP. */
     hasDecodeDuration?: boolean;
 };
+/** Store implementations may expose non-enumerable fields or prototype accessors. */
+const sampleFromRecord = (row: IsobmffStoredSample, storeId: number, timestampOffset = 0) => ({
+    data: null,
+    storeId,
+    timestamp: row.timestamp - timestampOffset,
+    decodeTimestamp: row.decodeTimestamp - timestampOffset,
+    duration: row.duration,
+    mediaOffset: row.mediaOffset,
+    size: row.size,
+    type: row.type,
+    timescaleUnitsToNextSample: row.timescaleUnitsToNextSample,
+});
 type Chunk = {
     /** The lowest presentation timestamp in this chunk */
     startTimestamp: number;
@@ -865,7 +877,7 @@ export class IsobmffMuxer extends Muxer {
         for (let at = 0; at < track.storedGopCount; at++) {
             const id = track.storedGopStart + at;
             const row = await store.get(track.track.id, id);
-            const sample: Sample = { ...row, data: null, storeId: id };
+            const sample = sampleFromRecord(row, id);
             if (track.storedGopHasDecodeDurations) {
                 // Keep source decode deltas, including the presentation-last sample's
                 // duration. Sorted PTS deltas are not decode deltas for VFR B-frames.
@@ -875,7 +887,7 @@ export class IsobmffMuxer extends Muxer {
                     : intoTimescale(decodeStart ?? await store.sorted(track.track.id, 0), track.timescale);
                 sample.decodeTimestamp = units / track.timescale;
                 track.lastTimescaleUnits = units;
-                await store.set(track.track.id, id, { ...sample, mediaOffset: sample.mediaOffset! });
+                await store.set(track.track.id, id, { ...sample });
                 track.lastSample = sample;
                 continue;
             }
@@ -893,7 +905,7 @@ export class IsobmffMuxer extends Muxer {
             }
             else
                 track.lastTimescaleUnits = units;
-            await store.set(track.track.id, id, { ...sample, mediaOffset: sample.mediaOffset! });
+            await store.set(track.track.id, id, { ...sample });
             track.lastSample = sample;
         }
         track.storedGopCount = 0;
@@ -919,8 +931,7 @@ export class IsobmffMuxer extends Muxer {
             assert(timestampOffset !== null);
             const sampleAt = async (at: number): Promise<Sample> => {
                 const sample = await store.get(track.track.id, start + at);
-                return { ...sample, data: null, timestamp: sample.timestamp - timestampOffset,
-                    decodeTimestamp: sample.decodeTimestamp - timestampOffset };
+                return sampleFromRecord(sample, start + at, timestampOffset);
             };
             const first = await sampleAt(0);
             const reference = count > 1 ? await sampleAt(1) : first;
@@ -1256,7 +1267,9 @@ export class IsobmffMuxer extends Muxer {
                 if (gap !== 0 && Math.abs(gap) <= 1) {
                     assert(previous.storeId !== undefined);
                     const row = await store.get(trackData.track.id, previous.storeId);
-                    await store.set(trackData.track.id, previous.storeId, { ...row, timescaleUnitsToNextSample: delta });
+                    const updated = sampleFromRecord(row, previous.storeId);
+                    updated.timescaleUnitsToNextSample = delta;
+                    await store.set(trackData.track.id, previous.storeId, updated);
                 }
             }
         }
@@ -1415,7 +1428,7 @@ export class IsobmffMuxer extends Muxer {
         if (track.storedQueueStart === track.storedQueueEnd)
             return;
         const sample = await store.get(track.track.id, track.storedQueueStart);
-        return { ...sample, data: null, storeId: track.storedQueueStart };
+        return sampleFromRecord(sample, track.storedQueueStart);
     }
     private async interleaveSamples(isFinalCall = false) {
         assert(this.isFragmented);

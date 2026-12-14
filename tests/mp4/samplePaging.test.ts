@@ -150,10 +150,18 @@ test.each([false, true])(
     const fragmented = await fragmentedMp4({ fragments: 1, indexed: false })
 
     for (const fixture of [regular, fragmented]) {
-      const blob = fixture.blob()
+      // Keep mdat itself valid so the sample lookup detects the missing byte.
+      const bytes = Buffer.from(await fixture.blob().arrayBuffer()).subarray(
+        0,
+        -1,
+      )
+      const mdat = bytes.lastIndexOf('mdat') - 4
+
+      expect(mdat).toBeGreaterThan(0)
+      bytes.writeUInt32BE(bytes.length - mdat, mdat)
       const input = new Input({
         formats: [MP4],
-        source: new BlobSource(blob.slice(0, blob.size - 1)),
+        source: new BlobSource(new Blob([bytes])),
       })
 
       try {

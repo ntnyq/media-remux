@@ -38,7 +38,7 @@ function runMediaJob(
 | `signal`       | `AbortSignal`                       | 可选。取消会终止 Worker，包括正在进行的同步解析或 I/O，并触发目录清理。                                                              |
 | `onProgress`   | `(progress: RemuxProgress) => void` | 可选。在调用线程收到通知，`remux` 消息在 Worker 内以 250 ms 间隔节流，阶段变化即时发送。同步抛错会使任务失败，异步返回值不会被等待。 |
 
-部分浏览器无法结构化克隆文件句柄。遇到 `DataCloneError` 时，库尝试从 Worker 的 OPFS 根目录按路径重开任务目录。传入自定义父目录时，该回退要求任务目录可以通过同一 OPFS 根目录解析。
+父线程首次调用 `postMessage()` 时，如果同步抛出 `DataCloneError`，库会改用相对于 Worker 的 OPFS 根目录的路径重试。自定义父目录需要能从同一根目录解析。Worker 接收到 `messageerror` 事件时，会报告 `DataCloneError` 并结束任务，随后由父线程删除任务目录。
 
 ## `MediaJobResult`
 
@@ -59,18 +59,18 @@ Promise 兑现时 Worker 已终止，临时存储已清理。消费 `file` 后�
 function installMediaWorker(scope?: MediaWorkerScope): () => void
 ```
 
-从 `media-remux/worker` 导入，在专用 Worker 的入口调用一次，默认使用 Worker 的 `globalThis`。每次安装接收一条任务请求，首条无效消息也会占用这个名额。执行过程中向父线程发送进度，临时存储关闭后发送完成响应，失败则在尝试清理后发送错误响应。
+从 `media-remux/worker` 导入，在专用 Worker 的入口调用一次，默认使用 Worker 的 `globalThis`。每次安装接收一条任务请求，首条请求无效或反序列化失败（`messageerror`）时，Worker 会返回错误并停止接收新任务。执行过程中向父线程发送进度，临时存储关闭后发送完成响应，失败则在尝试清理后发送错误响应。
 
-返回的同步函数用于移除消息监听器。已经开始的任务继续执行，Worker 的终止由父线程管理。注册监听器失败会同步抛错。任务入口需要显式调用此函数来安装监听器。
+返回的同步函数用于移除两个监听器。已经开始的任务继续执行，Worker 的终止由父线程管理。注册监听器失败会同步抛错。任务入口需要显式调用此函数来安装监听器。
 
 ### `MediaWorkerScope`
 
 从 `media-remux/worker` 使用 `import type` 导入。自定义宿主和测试可提供最小消息接口。
 
-| 成员                                  | 参数和约定                                                                               |
-| ------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `addEventListener(type, listener)`    | `type` 为 `'message'`，监听器类型为 `(event: MessageEvent<unknown>) => void`。同步注册。 |
-| `removeEventListener(type, listener)` | 传同一个事件名和监听器引用，同步移除。                                                   |
-| `postMessage(message)`                | 发送可结构化克隆的进度、完成或错误响应。返回 `void`，父线程异步收到消息。                |
+| 成员                                  | 参数和约定                                                                                                   |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `addEventListener(type, listener)`    | `type` 为 `'message'` 或 `'messageerror'`，监听器类型为 `(event: MessageEvent<unknown>) => void`。同步注册。 |
+| `removeEventListener(type, listener)` | 传同一个事件名和监听器引用，同步移除。                                                                       |
+| `postMessage(message)`                | 发送可结构化克隆的进度、完成或错误响应。返回 `void`，父线程异步收到消息。                                    |
 
 业务代码使用 `runMediaJob` 与 Worker 通信。实现宿主时可通过 `Parameters<MediaWorkerScope['postMessage']>[0]` 引用接口的响应参数类型。

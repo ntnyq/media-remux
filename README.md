@@ -86,7 +86,7 @@ const concatJob = {
 
 The job owns and terminates its Worker. Use a fresh Worker per call. Cancellation can interrupt synchronous parsing/I/O. Imports do not start jobs or install message listeners automatically. WXT/Vite hosts can use their existing Worker factories; neither framework is required.
 
-Requires a secure context, OPFS, module Workers, and Worker-side synchronous OPFS handles. By default jobs create random subdirectories in the OPFS root. Pass `directory` for an application-owned parent. On browsers that cannot clone OPFS handles, the Worker reopens the job directory relative to its own OPFS root. Success removes spools, retaining output until `dispose()`. Failure/cancellation removes the entire job directory, retrying transient locks. Cleanup errors surface to the caller. Applications must remove abandoned directories after tab/browser crashes.
+Requires a secure context, OPFS, module Workers, and Worker-side synchronous OPFS handles. By default jobs create random subdirectories in the OPFS root. Pass `directory` for an application-owned parent. If the parent's initial `postMessage()` throws `DataCloneError` synchronously, the parent tries sending the OPFS path instead. A deserialization error in the Worker ends the job with `DataCloneError`. Success removes spools, retaining output until `dispose()`. Failure/cancellation removes the entire job directory, retrying transient locks. Cleanup errors surface to the caller. Applications must remove abandoned directories after tab/browser crashes.
 
 Consume/save `result.file` before disposing. Audio files have an `.m4a` name and `audio/mp4` MIME type; video files use `.mp4` and `video/mp4`. Disposal is idempotent and failed removal can be retried.
 
@@ -106,13 +106,13 @@ import {
 import type { MediaOutputChunk } from 'media-remux'
 
 // Inside a dedicated Worker, with a directory exclusive to this job.
-const storage = createOpfsStorage(jobDirectory)
 const output = await outputHandle.createWritable()
 const writable = new WritableStream<MediaOutputChunk>({
   write: chunk => output.write(chunk),
   close: () => output.close(),
   abort: reason => output.abort(reason),
 })
+const storage = createOpfsStorage(jobDirectory)
 
 try {
   await remuxMedia(inputFile, {
@@ -121,9 +121,12 @@ try {
     signal,
     tracks: REMUX_TRACK_SELECTION.all,
   })
-} finally {
-  await storage.dispose()
+} catch (error) {
+  // The caller owns the stream on preflight failure. Preserve the original error.
+  await Promise.allSettled([writable.abort(error), storage.dispose()])
+  throw error
 }
+await storage.dispose()
 // Remove the job directory after consuming its output.
 ```
 
@@ -281,11 +284,11 @@ The shifts apply to presentation and decode timing before the output duration is
 function installMediaWorker(scope?: MediaWorkerScope): () => void
 ```
 
-`scope` defaults to the Worker's `globalThis`. Custom hosts/tests can supply a `MediaWorkerScope` implementing `addEventListener('message', listener)`, `removeEventListener('message', listener)`, and `postMessage(message)` for protocol responses.
+`scope` defaults to the Worker's `globalThis`. Custom hosts/tests can supply a `MediaWorkerScope` with `addEventListener` and `removeEventListener` for both `message` and `messageerror`, and `postMessage(message)` for protocol responses.
 
-Call once in each dedicated Worker entry. One job is accepted per installation; subsequent messages are ignored, and an invalid first request also consumes the slot. Progress is posted during processing; completion is reported after stores close, and serialized errors are reported after cleanup is attempted. Importing `media-remux/worker` alone does not register a listener.
+Call once in each dedicated Worker entry. Each installation accepts one job. An invalid or unreadable first request triggers an error response and consumes the slot. The Worker ignores subsequent messages. The Worker posts progress during processing and reports completion after stores close. On failure it attempts cleanup before sending a serialized error. Importing `media-remux/worker` alone does not register a listener.
 
-The returned synchronous function unregisters the message listener. It does not cancel running work or terminate the Worker; `runMediaJob` owns termination. Listener-registration failures throw synchronously; asynchronous processing failures are reported through Worker messages.
+The returned function unregisters both listeners synchronously. Active work continues until completion or termination by `runMediaJob`. Registration errors throw synchronously. The Worker reports asynchronous failures in its responses.
 
 </details>
 
@@ -410,8 +413,8 @@ I/O, quota, cancellation, callback, and Worker infrastructure failures follow th
 <summary>Track limits, segment compatibility, and timestamp rules</summary>
 
 - Remux and concat use primary tracks by default and offer file-order selection through `tracks`. Combine selects the primary video from the first input and the primary audio from the second.
-- MP4 supports H.264, HEVC (`hvc1` and `hev1`), AV1 (`av01`), AAC, MP3, and AC-3 (`ac-3`). FLV supports standard AVC, AAC-LC with 960/1024-sample frames, and MP3 with complete Layer III frames at a signaled bitrate. HE-AAC/SBR (including implicit signaling), unsupported/encrypted FLV tags, and mid-stream decoder configuration changes are rejected. A selected MP4 track must have a single sample description and use media stored in the input file.
-- MKV accepts one Matroska segment with selected H.264 and/or AAC-LC tracks and standard `CodecPrivate`. AAC lacing is supported. Selected tracks with content encodings or legacy offsets, laced video, video cropping, and blocks with codec changes, additions, or nonzero discard padding are rejected.
+- MP4 supports H.264, HEVC (`hvc1` and `hev1`), AV1 (`av01`), AAC, MP3, and AC-3 (`ac-3`). FLV supports standard AVC, AAC-LC with 960/1024-sample frames, and MP3 with complete Layer III frames at a signaled bitrate. HE-AAC/SBR (including implicit signaling), unsupported/encrypted FLV tags, and mid-stream decoder configuration changes are rejected. A selected MP4 track must have a single sample description. Each sample must fit inside one top-level `mdat` payload.
+- MKV accepts one Matroska segment with selected H.264 and/or AAC-LC tracks and standard `CodecPrivate`. AAC lacing is supported. Selected tracks with content encodings or legacy offsets, laced video, video cropping, and blocks with the `Invisible` flag, codec changes, additions, or nonzero discard padding are rejected.
 - MPEG-TS accepts a single program with 188-byte packets, Annex B H.264 starting at an IDR with SPS/PPS, and AAC-LC in ADTS. The reader preserves the shared audio and video clock through 33-bit timestamp rollover. Video is written as `avc3` with in-band parameter sets.
 - MPEG-TS primary tracks prefer supported formats. File-order selection uses the first recognized video and audio entries in the program map. Selecting a recognized track with an unsupported codec returns `UNSUPPORTED_CODEC`.
 - For consecutive TS downloads on one timeline with the same track PIDs and continuous transport counters, pass `new Blob(parts)` to `remuxMedia`. An internal part boundary can start on a dependent picture or fall within an access unit. Program changes and timestamp resets require external handling.
@@ -432,7 +435,8 @@ I/O, quota, cancellation, callback, and Worker infrastructure failures follow th
 - Preflight plans each track's decode lead across all segments. Output uses nonnegative composition offsets and media edits to preserve the shared presentation origin in players; header durations include the complete presentation tail.
 - Sample durations and nonnegative composition offsets must fit unsigned 32-bit output track units. Values outside these ranges reject the operation instead of wrapping.
 - FLV DTS must increase within a track; rollover/discontinuities require separate segments. Video duration comes from the next DTS/end marker; the final frame uses the previous interval, or 1/30 second for a lone frame without an end marker. AAC duration comes from its configuration. MP3 sample rate, channel count, and frame duration come from the MPEG audio header. A tag timestamps its first MP3 frame, and additional frames use successive frame durations.
-- MKV block timestamps carry PTS. The output keeps decode order and applies the track timestamp scale and codec delay. Video uses block or track duration when declared. Missing durations use the final PTS interval, or 1/30 second with no such interval. AAC decode durations come from its configuration.
+- MKV block timestamps carry PTS. The output keeps decode order and applies the track timestamp scale and codec delay. Video uses block or track duration when declared. Missing durations use the final PTS interval, or 1/30 second with no such interval. AAC preroll before time zero is excluded from playback. The AAC sample clock corrects timestamp rounding between consecutive blocks. A final `BlockDuration` sets the end of the last packet. Preflight rejects AAC frames whose declared duration rounds to zero on the MP4 audio clock. A partial AAC head trim in a later segment requires `normalizeAudio`.
+- MPEG-TS video uses adjacent PTS values for presentation intervals. The picture with the highest PTS uses its MP4 decode duration.
 - Progress phases are `inspect`, `remux`, and `finalize`. `bytesProcessed` counts encoded payload, excluding container overhead. Worker packet progress is throttled to 250 ms; phase transitions always report. Inspection scans timing metadata before output is created.
 
 </details>

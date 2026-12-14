@@ -8,6 +8,7 @@ Small synthetic FFmpeg-generated media fixtures. They contain generated test pat
 - `av1-main10.mp4`: 10-bit Main profile video at 30000/1001 fps, with a sequence header OBU in `av1C`. Generated with `ffmpeg -f lavfi -i testsrc2=size=96x64:rate=30000/1001:duration=1 -an -pix_fmt yuv420p10le -c:v libsvtav1 -preset 11 -g 10 -svtav1-params lp=1 av1-main10.mp4`.
 - `vfr-bframes.mp4`: seven H.264 frames with variable frame rate and reordered B frames. The final presented frame is not the final decoded frame. Generated with `ffmpeg -f lavfi -i testsrc2=size=64x64:rate=10 -frames:v 7 -vf 'setpts=N*N' -fps_mode vfr -c:v libx264 -x264-params 'bframes=2:b-adapt=0:keyint=100:min-keyint=100:scenecut=0' -video_track_timescale 1000 -use_editlist 0 vfr-bframes.mp4`.
 - `vfr-bframes.flv`: the same variable-rate H.264 payloads in FLV, retaining decode timestamps and composition offsets. Generated with `ffmpeg -i vfr-bframes.mp4 -c copy -f flv vfr-bframes.flv`.
+- `vfr-bframes.mpegts` uses the same seven frames in MPEG-TS. Generated with `ffmpeg -i vfr-bframes.mp4 -c copy -f mpegts vfr-bframes.mpegts`.
 - `progressive-two-audio.mp4`: H.264 with a 48 kHz first AAC track and a 44.1 kHz default AAC track. Generated with `ffmpeg -i video.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000 -f lavfi -i sine=frequency=660:sample_rate=44100 -t 0.5 -map 0:v:0 -map 1:a:0 -map 2:a:0 -c:v copy -c:a aac -disposition:a:0 0 -disposition:a:1 default -movflags +faststart progressive-two-audio.mp4`.
 - `fractional-av.mp4`: H.264 at 30000/1001 fps and AAC at 44.1 kHz, used to check edit-list rounding across concatenation and repeated remux. Generated with `ffmpeg -f lavfi -i testsrc2=size=64x64:rate=30000/1001:duration=6.13 -f lavfi -i sine=frequency=440:sample_rate=44100:duration=6.13 -c:v libx264 -g 24 -keyint_min 24 -sc_threshold 0 -c:a aac -b:a 24k fractional-av.mp4`.
 - `audio.m4a`: AAC with encoder pre-roll, audio only.
@@ -43,6 +44,7 @@ Small synthetic FFmpeg-generated media fixtures. They contain generated test pat
   ```
 
 - `progressive.mkv` contains H.264 B frames and 48 kHz AAC-LC with an intentionally delayed audio track and `CodecDelay`. Generated with `ffmpeg -i video.mp4 -itsoffset 0.2 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=1.3 -map 0:v -map 1:a -c:v copy -c:a aac progressive.mkv`.
+- `aac-preroll.mkv` contains H.264 and 2.048 seconds of 48 kHz AAC-LC. Its first audio packet precedes time zero after subtracting `CodecDelay`. Generated with `ffmpeg -i video.mp4 -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2.048 -map 0:v -map 1:a -c:v copy -c:a aac -fflags +bitexact -flags:a +bitexact -f matroska pipe:1 > aac-preroll.mkv`.
 - `bt709-full-range.mkv` uses the H.264 packets from `video.mp4` with Matroska Colour metadata. Generated with `ffmpeg -i video.mp4 -map 0:v:0 -c:v copy -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range pc bt709-full-range.mkv`.
 - `audio-edited-head.m4a` contains an AAC head edit at 0.5 seconds within a packet, with a 330 Hz tone before the edit and 990 Hz after it.
 

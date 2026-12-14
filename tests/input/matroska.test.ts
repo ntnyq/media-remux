@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { concatMedia, remuxMedia } from '../../src'
 import { openMediaInput } from '../../src/core/input/openMediaInput'
 import { diskStorage, fixture, memoryTarget, packets } from '../helpers/media'
+import { boxPayloads } from '../helpers/mp4Boxes'
 
 test('copies MKV H.264 B frames and AAC with their shared presentation timeline', async () => {
   const source = await fixture('progressive.mkv')
@@ -97,6 +98,351 @@ function aacMatroska(
     ...clusters,
   ])
 }
+
+test('excludes MKV AAC preroll from each segment without delaying video', async () => {
+  const source = await fixture('aac-preroll.mkv')
+  const audio = await packets(source, 'audio')
+
+  expect(audio).toHaveLength(97)
+  expect(audio[0]!.timestamp).toBeCloseTo(-1024 / 48_000, 8)
+
+  for (const copies of [1, 2]) {
+    const target = memoryTarget()
+    const options = { storage: await diskStorage(), writable: target.writable }
+    const result =
+      copies === 1
+        ? await remuxMedia(source, options)
+        : await concatMedia([source, source], options)
+    const video = await packets(target.blob(), 'video')
+    const output = await packets(target.blob(), 'audio')
+
+    expect(result.duration).toBeCloseTo(2.048 * copies, 7)
+    expect(output).toHaveLength(96 * copies)
+
+    for (const [index, frame] of output.entries()) {
+      expect(frame.timestamp).toBeCloseTo((index * 1024) / 48_000, 7)
+    }
+
+    for (let index = 0; index < copies; index++) {
+      expect(video[48 * index]!.timestamp).toBeCloseTo(2.048 * index, 4)
+      expect(output[96 * index]!.timestamp).toBeCloseTo(2.048 * index, 5)
+      expect(output[96 * index]!.data).toStrictEqual(audio[1]!.data)
+    }
+  }
+})
+
+test('keeps an initial AAC offset and a full tick gap between rounded MKV blocks', async () => {
+  const timestamps = [5, 26, 47, 70, 91]
+  const input = aacMatroska(
+    [],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      ...timestamps.map(time =>
+        element('a3', Buffer.of(0x81, 0, time, 0x80, 1)),
+      ),
+    ),
+  )
+  const audio = await packets(input, 'audio')
+  const frame = 1024 / 48_000
+
+  expect(audio.map(packet => packet.timestamp)).toStrictEqual([
+    0.005,
+    0.005 + frame,
+    0.005 + 2 * frame,
+    0.07,
+    0.07 + frame,
+  ])
+})
+
+test('recognizes whole AAC preroll frames inside a lace despite nanosecond rounding', async () => {
+  const delay = Buffer.alloc(4)
+
+  delay.writeUInt32BE(42_666_667)
+  const input = aacMatroska(
+    [element('56aa', delay)],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      element('a3', Buffer.of(0x81, 0, 0, 0x84, 4, 1, 2, 3, 4, 5)),
+    ),
+  )
+  const target = memoryTarget()
+  const result = await concatMedia([input, input], {
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  const audio = await packets(target.blob(), 'audio')
+
+  expect(result.duration).toBeCloseTo(0.128, 7)
+  expect(audio.map(packet => packet.data[0])).toStrictEqual([3, 4, 5, 3, 4, 5])
+})
+
+test('preserves a partial MKV AAC head trim and rejects it at a later copy splice', async () => {
+  const [sample] = await packets(await fixture('progressive.mkv'), 'audio')
+  const delay = Buffer.alloc(4)
+
+  delay.writeUInt32BE(10_000_000)
+  const input = aacMatroska(
+    [element('56aa', delay)],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      element('a3', Buffer.of(0x81, 0, 0, 0x80), sample!.data),
+    ),
+  )
+  const target = memoryTarget()
+  const result = await remuxMedia(input, {
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+
+  expect(result.duration).toBeCloseTo(1024 / 48_000 - 0.01, 7)
+  expect((await packets(target.blob(), 'audio'))[0]!.timestamp).toBeCloseTo(
+    -0.01,
+    5,
+  )
+
+  const splice = memoryTarget()
+
+  await expect(
+    concatMedia([input, input], {
+      storage: await diskStorage(),
+      writable: splice.writable,
+    }),
+  ).rejects.toMatchObject({
+    code: 'UNSUPPORTED_MEDIA_FEATURE',
+    message: expect.stringContaining('normalizeAudio'),
+  })
+  expect(splice.state.writes).toStrictEqual([])
+})
+
+test('keeps the MKV AAC BlockDuration at the end of a remuxed audio track', async () => {
+  let source = await fixture('progressive.mkv')
+
+  for (let pass = 0; pass < 2; pass++) {
+    const target = memoryTarget()
+    const result = await remuxMedia(source, {
+      tracks: 'audio',
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+
+    source = target.blob()
+    const [movie] = boxPayloads(Buffer.from(await source.arrayBuffer()), 'moov')
+    const [header] = boxPayloads(movie!, 'mvhd')
+    const audio = await packets(source, 'audio')
+
+    expect(result.duration).toBeCloseTo(1.321, 5)
+    expect(audio.at(-1)!.duration).toBeCloseTo(1.321 - (61 * 1024) / 48_000, 5)
+    expect(header![0]).toBe(1)
+    expect(
+      Number(header!.readBigUInt64BE(24)) / header!.readUInt32BE(20),
+    ).toBeCloseTo(result.duration, 4)
+  }
+})
+
+test.each([20, 120])(
+  'preserves a %i ms AAC tail across splices while keeping the intermediate decode clock',
+  async tail => {
+    const [sample] = await packets(await fixture('progressive.mkv'), 'audio')
+    const block = (timestamp: number, duration: number) =>
+      element(
+        'a0',
+        element('a1', Buffer.of(0x81, 0, timestamp, 0), sample!.data),
+        element('9b', Buffer.of(duration)),
+      )
+    const input = aacMatroska(
+      [],
+      element(
+        '1f43b675',
+        element('e7', Buffer.of(0)),
+        block(0, 120),
+        block(21, 21),
+        block(43, tail),
+      ),
+    )
+    const segmentDuration = (43 + tail) / 1000
+    const target = memoryTarget()
+    const result = await concatMedia([input, input, input], {
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+
+    expect(result.duration).toBeCloseTo(3 * segmentDuration, 5)
+    const repeated = memoryTarget()
+    const second = await remuxMedia(target.blob(), {
+      storage: await diskStorage(),
+      writable: repeated.writable,
+    })
+
+    expect(second.duration).toBeCloseTo(result.duration, 5)
+
+    for (const output of [target, repeated]) {
+      const audio = await packets(output.blob(), 'audio')
+
+      expect(audio).toHaveLength(9)
+
+      for (let index = 0; index < audio.length; index++) {
+        const frame = audio[index]!
+
+        expect(frame.timestamp).toBeCloseTo(
+          Math.floor(index / 3) * segmentDuration +
+            ((index % 3) * 1024) / 48_000,
+          5,
+        )
+        expect(frame.decodeDuration).toBeCloseTo(
+          index % 3 === 2 ? segmentDuration - 2048 / 48_000 : 1024 / 48_000,
+          5,
+        )
+      }
+    }
+  },
+)
+
+test('keeps laced AAC frames contiguous before a short final BlockDuration', async () => {
+  const [sample] = await packets(await fixture('progressive.mkv'), 'audio')
+  const input = aacMatroska(
+    [],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      element(
+        'a0',
+        element(
+          'a1',
+          Buffer.of(0x81, 0, 0, 0x04, 2),
+          ...Array<Uint8Array>(3).fill(sample!.data),
+        ),
+        element('9b', Buffer.of(47)),
+      ),
+    ),
+  )
+  const target = memoryTarget()
+  const result = await remuxMedia(input, {
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  const audio = await packets(target.blob(), 'audio')
+
+  expect(result.duration).toBeCloseTo(0.047, 5)
+  expect(audio).toHaveLength(3)
+  expect(audio[1]!.timestamp).toBeCloseTo(1024 / 48_000, 5)
+  expect(audio[2]!.timestamp).toBeCloseTo(2048 / 48_000, 5)
+  expect(audio[2]!.duration).toBeCloseTo(0.047 - 2048 / 48_000, 5)
+})
+
+test.each([
+  { duration: 0, laced: false, code: 'UNSUPPORTED_MEDIA_FEATURE' },
+  { duration: 20, laced: true, code: 'INVALID_INPUT' },
+])(
+  'rejects an unrepresentable $duration ms MKV AAC block before writing',
+  async ({ duration, laced, code }) => {
+    const input = aacMatroska(
+      [],
+      element(
+        '1f43b675',
+        element('e7', Buffer.of(0)),
+        element(
+          'a0',
+          element(
+            'a1',
+            laced
+              ? Buffer.of(0x81, 0, 0, 0x04, 1, 1, 2)
+              : Buffer.of(0x81, 0, 0, 0, 1),
+          ),
+          element('9b', Buffer.of(duration)),
+        ),
+      ),
+    )
+    const target = memoryTarget()
+
+    await expect(
+      remuxMedia(input, {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({ code })
+    expect(target.state.writes).toStrictEqual([])
+  },
+)
+
+test('rejects an MKV AAC duration that rounds down to zero audio ticks', async () => {
+  const scale = Buffer.alloc(8)
+
+  scale.writeDoubleBE(0.001)
+  const input = aacMatroska(
+    [element('23314f', scale)],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      element(
+        'a0',
+        element('a1', Buffer.of(0x81, 0, 0, 0, 1)),
+        element('9b', Buffer.of(1)),
+      ),
+    ),
+  )
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(input, {
+      storage: await diskStorage(),
+      writable: target.writable,
+    }),
+  ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
+  expect(target.state.writes).toStrictEqual([])
+})
+
+test('rejects a selected Invisible MKV SimpleBlock but allows audio extraction', async () => {
+  const source = await fixture('progressive.mkv')
+  const video = await packets(source, 'video')
+  const bytes = Buffer.from(await source.arrayBuffer())
+  const flags = bytes.indexOf(video[3]!.data) - 1
+
+  expect(flags).toBeGreaterThan(0)
+  expect(bytes[flags]).toBe(0)
+  bytes[flags] = 0x08
+  const input = new Blob([bytes])
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(input, {
+      writable: target.writable,
+      storage: await diskStorage(),
+    }),
+  ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
+  expect(target.state.writes).toStrictEqual([])
+  expect(target.writable.locked).toBe(false)
+
+  await remuxMedia(input, {
+    tracks: 'audio',
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  expect(await packets(target.blob(), 'audio')).toHaveLength(62)
+})
+
+test('rejects an Invisible Block in an MKV BlockGroup before writing', async () => {
+  const input = aacMatroska(
+    [],
+    element(
+      '1f43b675',
+      element('e7', Buffer.of(0)),
+      element('a0', element('a1', Buffer.of(0x81, 0, 0, 0x08, 1))),
+    ),
+  )
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(input, {
+      writable: target.writable,
+      storage: await diskStorage(),
+    }),
+  ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
+  expect(target.state.writes).toStrictEqual([])
+  expect(target.writable.locked).toBe(false)
+})
 
 test('copies MKV container colour into nclx and rejects incompatible ranges', async () => {
   const input = await fixture('bt709-full-range.mkv')

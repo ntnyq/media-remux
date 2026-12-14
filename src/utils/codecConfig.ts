@@ -5,10 +5,7 @@ import {
   parseAacAudioSpecificConfig,
 } from '../vendor/mediabunny/shared/aac-misc'
 import { extractColorSpace } from '../vendor/mediabunny/src/codec'
-import {
-  deserializeAvcDecoderConfigurationRecord,
-  parseAvcSps,
-} from '../vendor/mediabunny/src/codec-data'
+import { deserializeAvcDecoderConfigurationRecord } from '../vendor/mediabunny/src/codec-data'
 import { createRemuxError, withRemuxErrorCode } from './errors'
 
 /**
@@ -24,8 +21,7 @@ export function avcDecoderConfig(
   container: 'FLV' | 'MKV' | 'MPEG-TS',
 ): VideoDecoderConfig {
   const avc = deserializeAvcDecoderConfigurationRecord(description)
-  const sps = avc?.sequenceParameterSets[0]
-  const info = sps && parseAvcSps(sps)
+  const info = avc?.firstSpsInfo
 
   if (!avc || !info || isEmptyArray(avc.pictureParameterSets)) {
     throw createRemuxError(

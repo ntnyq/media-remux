@@ -88,9 +88,9 @@ async function removeJob(
       try {
         await directory.removeEntry(name, { recursive: true })
       } catch (error) {
-        if (
-          !(error instanceof DOMException && error.name === 'NotFoundError')
-        ) {
+        if (!(
+          error instanceof DOMException && error.name === 'NotFoundError'
+        )) {
           throw error
         }
       }
@@ -223,6 +223,7 @@ export async function runMediaJob(
         activeWorker.removeEventListener('messageerror', onMessageError)
         settings.signal?.removeEventListener('abort', onAbort)
         activeWorker.terminate()
+        worker = undefined
 
         if (completed) {
           resolve(completed)

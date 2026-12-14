@@ -379,6 +379,130 @@ test.each([0, 2])(
   },
 )
 
+test('checks MP4 chunk offsets against mdat only for selected tracks', async () => {
+  const source = await fixture('progressive.mp4')
+  const bytes = Buffer.from(await source.arrayBuffer())
+  const stco = bytes.indexOf('stco')
+
+  expect(stco).toBeGreaterThan(0)
+  bytes.writeUInt32BE(0, stco + 12)
+  const input = new Blob([bytes])
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(input, {
+      storage: await diskStorage(),
+      writable: target.writable,
+    }),
+  ).rejects.toMatchObject({
+    code: 'INVALID_INPUT',
+    message: expect.stringContaining('mdat'),
+  })
+  expect(target.state).toEqual({
+    writes: [],
+    isClosed: false,
+    isAborted: false,
+  })
+  expect(target.writable.locked).toBe(false)
+
+  await remuxMedia(input, {
+    tracks: 'audio',
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  expect(await packets(target.blob(), 'audio')).toStrictEqual(
+    await packets(source, 'audio', { applyAudioEdit: true }),
+  )
+})
+
+test.each(['oversized', 'nested', 'extended-header'] as const)(
+  'rejects a regular MP4 with %s mdat after moov before writing output',
+  async variant => {
+    const source = await indexedMp4({
+      samples: 1,
+      constantSize: true,
+      co64: true,
+    })
+    const original = Buffer.from(await source.blob().arrayBuffer())
+    const bytes =
+      variant === 'oversized'
+        ? original
+        : Buffer.concat([original, Buffer.alloc(8)])
+    const mdat = bytes.indexOf('mdat') - 4
+    const offset = bytes.indexOf('co64') + 12
+    const target = memoryTarget()
+
+    expect(mdat).toBeGreaterThan(bytes.indexOf('moov'))
+    expect(bytes.readBigUInt64BE(offset)).toBe(BigInt(mdat + 8))
+
+    if (variant === 'oversized') {
+      // The sample still fits in the physical file.
+      bytes.writeUInt32BE(bytes.length - mdat + 1, mdat)
+    } else if (variant === 'nested') {
+      bytes.writeUInt32BE(bytes.length - mdat, mdat)
+      bytes.write('free', mdat + 4)
+      bytes.writeUInt32BE(bytes.length - mdat - 8, mdat + 8)
+      bytes.write('mdat', mdat + 12)
+      bytes.writeBigUInt64BE(BigInt(mdat + 16), offset)
+    } else {
+      bytes.writeUInt32BE(1, mdat)
+      bytes.writeBigUInt64BE(BigInt(bytes.length - mdat), mdat + 8)
+    }
+
+    await expect(
+      remuxMedia(new Blob([bytes]), {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('mdat'),
+    })
+    expect(target.state).toEqual({
+      writes: [],
+      isClosed: false,
+      isAborted: false,
+    })
+    expect(target.writable.locked).toBe(false)
+  },
+)
+
+test.each(['moof', 'mdat-header', 'cross-box'] as const)(
+  'rejects a %s fragment sample offset within the file during preflight',
+  async variant => {
+    const source = await fragmentedMp4({ fragments: 3, indexed: false })
+    const bytes = Buffer.from(await source.blob().arrayBuffer())
+    const moof = source.fragmentOffset(1, 1)
+    const offset = bytes.indexOf('trun', moof) + 12
+    const dataOffset = bytes.readInt32BE(offset)
+    const target = memoryTarget()
+
+    expect(moof + dataOffset).toBe(bytes.indexOf('mdat', moof) + 4)
+    // A one-byte forward shift makes only the last sample cross into the next moof.
+    bytes.writeInt32BE(
+      variant === 'moof'
+        ? 0
+        : dataOffset + (variant === 'mdat-header' ? -1 : 1),
+      offset,
+    )
+    await expect(
+      concatMedia([source.blob(), new Blob([bytes])], {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringContaining('mdat'),
+    })
+    expect(target.state).toEqual({
+      writes: [],
+      isClosed: false,
+      isAborted: false,
+    })
+    expect(target.writable.locked).toBe(false)
+  },
+)
+
 test.each([
   'truncated-header',
   'truncated-large-header',

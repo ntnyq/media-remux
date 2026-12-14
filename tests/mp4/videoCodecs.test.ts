@@ -261,6 +261,99 @@ test('writes colr when av1C has no configuration OBUs', async () => {
   )
 })
 
+/**
+ * Replaces the last two video metadata boxes with one box and padding,
+ * keeping the video sample entry size and all chunk offsets unchanged.
+ *
+ * @param bytes - Mutable copy of progressive.mp4.
+ * @param type - FourCC of the replacement box.
+ * @param payload - Replacement metadata without a box header.
+ * @returns Nothing.
+ */
+function replaceVideoMetadata(bytes: Buffer, type: string, payload: Buffer) {
+  const { children } = videoEntry(bytes)
+  const tail = children.subarray(children.indexOf('pasp') - 4)
+  const size = 8 + payload.length
+
+  expect(boxes(tail).map(box => box.type)).toStrictEqual(['pasp', 'btrt'])
+  tail.writeUInt32BE(size)
+  tail.write(type, 4, 'ascii')
+  payload.copy(tail, 8)
+  tail.writeUInt32BE(tail.length - size, size)
+  tail.write('free', size + 4, 'ascii')
+}
+
+test.each([
+  ['colr', 0, ''],
+  ['colr', 4, 'nclx'],
+  ['colr', 10, 'nclx'],
+  ['colr', 9, 'nclc'],
+  ['btrt', 4, ''],
+  ['btrt', 11, ''],
+] as const)(
+  'rejects a short video %s payload of %i bytes only on the selected track',
+  async (type, length, colorType) => {
+    const source = await fixture('progressive.mp4')
+    const bytes = Buffer.from(await source.arrayBuffer())
+    const payload = Buffer.alloc(length)
+
+    // A trailing free header must not supply color or bitrate fields.
+    payload.write(colorType, 0, 'ascii')
+    replaceVideoMetadata(bytes, type, payload)
+    const input = new Blob([bytes])
+    const target = memoryTarget()
+
+    await expect(
+      remuxMedia(input, {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(target.state).toEqual({
+      writes: [],
+      isClosed: false,
+      isAborted: false,
+    })
+    expect(target.writable.locked).toBe(false)
+
+    await remuxMedia(input, {
+      tracks: 'audio',
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+    expect(await encodedPackets(target.blob(), 'audio')).toStrictEqual(
+      await encodedPackets(source, 'audio'),
+    )
+  },
+)
+
+test('accepts a complete ten-byte nclc payload without a range flag', async () => {
+  const bytes = Buffer.from(
+    await (await fixture('progressive.mp4')).arrayBuffer(),
+  )
+  const identifiers = Buffer.from('000700070007', 'hex')
+
+  replaceVideoMetadata(
+    bytes,
+    'colr',
+    Buffer.concat([Buffer.from('nclc'), identifiers]),
+  )
+  const target = memoryTarget()
+
+  await remuxMedia(new Blob([bytes]), {
+    tracks: 'video',
+    writable: target.writable,
+    storage: await diskStorage(),
+  })
+  const { children } = videoEntry(
+    Buffer.from(await target.blob().arrayBuffer()),
+  )
+
+  expect(boxPayload(children, 'colr').subarray(4, 10)).toStrictEqual(
+    identifiers,
+  )
+})
+
 test('preserves raw MP4 color identifiers and rejects mismatched segments', async () => {
   const source = memoryTarget()
 
@@ -376,25 +469,130 @@ test.each([
   },
 )
 
-test.each([
-  ['hevc-hvc1.mp4', 'hvcC'],
-  ['av1-main10.mp4', 'av1C'],
-])(
-  'rejects an invalid configuration record in %s before writing',
-  async (name, type) => {
-    const bytes = Buffer.from(await (await fixture(name)).arrayBuffer())
+for (const damage of ['invalid', 'missing', 'empty'] as const) {
+  test.each([
+    ['progressive.mp4', 'avcC'],
+    ['hevc-hvc1.mp4', 'hvcC'],
+    ['av1-main10.mp4', 'av1C'],
+  ])(
+    `rejects ${damage} decoder configuration in %s before writing`,
+    async (name, type) => {
+      const bytes = Buffer.from(await (await fixture(name)).arrayBuffer())
+      const box = boxes(videoEntry(bytes).children).find(
+        entry => entry.type === type,
+      )!.bytes
 
-    boxPayload(videoEntry(bytes).children, type)[0] = 0
+      if (damage === 'missing') {
+        box.write('free', 4, 'ascii')
+      } else if (damage === 'empty') {
+        box.writeUInt32BE(8)
+        box.writeUInt32BE(box.length - 8, 8)
+        box.write('free', 12, 'ascii')
+      } else {
+        box[8] = 0
+      }
+
+      const target = memoryTarget()
+
+      await expect(
+        remuxMedia(new Blob([bytes]), {
+          storage: await diskStorage(),
+          writable: target.writable,
+        }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+        message: expect.stringContaining(`Invalid ${type} configuration`),
+      })
+      expect(target.state).toEqual({
+        writes: [],
+        isClosed: false,
+        isAborted: false,
+      })
+      expect(target.writable.locked).toBe(false)
+    },
+  )
+}
+
+test('allows in-band-only AVC parameter sets with avc3 framing', async () => {
+  const source = memoryTarget()
+
+  await remuxMedia(await fixture('continuous-av.mpegts'), {
+    tracks: 'video',
+    storage: await diskStorage(),
+    writable: source.writable,
+  })
+  const bytes = Buffer.from(await source.blob().arrayBuffer())
+  const entry = videoEntry(bytes)
+
+  expect(entry.type).toBe('avc3')
+  const avcC = boxes(entry.children).find(box => box.type === 'avcC')!.bytes
+  // Keep the header and zero both counts. A free box preserves the offsets.
+  const rest = avcC.subarray(15)
+
+  avcC.writeUInt32BE(15)
+  avcC[13] = 0xe0
+  avcC[14] = 0
+  rest.writeUInt32BE(rest.length)
+  rest.write('free', 4, 'ascii')
+  const target = memoryTarget()
+
+  await remuxMedia(new Blob([bytes]), {
+    storage: await diskStorage(),
+    writable: target.writable,
+  })
+  expect(await encodedPackets(target.blob(), 'video')).toStrictEqual(
+    await encodedPackets(source.blob(), 'video'),
+  )
+
+  entry.stsd.write('avc1', 12, 'ascii')
+  await expect(
+    remuxMedia(new Blob([bytes]), {
+      storage: await diskStorage(),
+      writable: memoryTarget().writable,
+    }),
+  ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+})
+
+test.each(['truncated', 'missing SPS'])(
+  'rejects an invalid MP4 PPS (%s) only on a selected video track',
+  async damage => {
+    const bytes = Buffer.from(
+      await (await fixture('progressive.mp4')).arrayBuffer(),
+    )
+    const config = boxPayload(videoEntry(bytes).children, 'avcC')
+    const ppsCount = 8 + config.readUInt16BE(6)
+
+    expect(config[ppsCount]).toBe(1)
+
+    if (damage === 'truncated') {
+      config.writeUInt16BE(config.length - ppsCount - 2, ppsCount + 1)
+    } else {
+      // PPS 0 references SPS 1. This avc1 sample entry only declares SPS 0.
+      config.set(Buffer.from('68aaf8f2c8b0', 'hex'), ppsCount + 3)
+    }
+
+    const input = new Blob([bytes])
     const target = memoryTarget()
 
     await expect(
-      remuxMedia(new Blob([bytes]), {
+      remuxMedia(input, {
         storage: await diskStorage(),
         writable: target.writable,
       }),
-    ).rejects.toThrow(`Invalid ${type} configuration`)
-    expect(target.state.writes).toStrictEqual([])
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(target.state).toEqual({
+      writes: [],
+      isClosed: false,
+      isAborted: false,
+    })
     expect(target.writable.locked).toBe(false)
+
+    await remuxMedia(input, {
+      tracks: 'audio',
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+    expect(await packets(target.blob(), 'audio')).not.toHaveLength(0)
   },
 )
 
@@ -516,3 +714,96 @@ test('round-trips the High 4:4:4 Predictive AVC configuration extension', () => 
     Buffer.from(serializeAvcDecoderConfigurationRecord(record)),
   ).toStrictEqual(description)
 })
+
+test('validates AVC parameter set boundaries including optional extensions', () => {
+  const sps = Buffer.from(high444Sps, 'hex')
+  const pps = Buffer.from('68ebe3c44844', 'hex')
+  const base = Buffer.concat([
+    Buffer.from([1, 244, 0, 10, 255, 225, 0, sps.length]),
+    sps,
+    Buffer.from([1, 0, pps.length]),
+    pps,
+  ])
+  const extended = Buffer.concat([
+    base,
+    Buffer.from([255, 248, 248, 1, 0, 2, 0x6d, 0x80]),
+  ])
+
+  // Older high-profile records can omit the entire extension.
+  for (let end = 0; end <= extended.length; end++) {
+    const record = deserializeAvcDecoderConfigurationRecord(
+      extended.subarray(0, end),
+    )
+
+    expect(record !== null, `length ${end}`).toBe(
+      end === base.length || end === extended.length,
+    )
+  }
+
+  for (const offset of [6, 9 + sps.length, base.length + 4]) {
+    const empty = Buffer.from(extended)
+
+    empty.writeUInt16BE(0, offset)
+    expect(deserializeAvcDecoderConfigurationRecord(empty)).toBeNull()
+  }
+})
+
+test('rejects truncated AVC syntax even when every field fits its declared length', async () => {
+  const bytes = Buffer.from(
+    await (await fixture('progressive.mp4')).arrayBuffer(),
+  )
+  const record = deserializeAvcDecoderConfigurationRecord(
+    boxPayload(videoEntry(bytes).children, 'avcC'),
+  )
+
+  assert.ok(record)
+  const sps = record.sequenceParameterSets[0]!
+  const pps = record.pictureParameterSets[0]!
+  // libx264 high profile, cqm=jvt:sps-id=1. This PPS has a scaling matrix.
+  const otherSps = Buffer.from(
+    '6764000a4b365109b011000003000100000300320f122596',
+    'hex',
+  )
+  const otherPps = Buffer.from('684abe3cb3002c', 'hex')
+
+  function parse(spsLength: number, ppsLength: number) {
+    const description = serializeAvcDecoderConfigurationRecord({
+      ...record!,
+      sequenceParameterSets: [otherSps, sps.subarray(0, spsLength)],
+      pictureParameterSets: [otherPps, pps.subarray(0, ppsLength)],
+    })
+
+    return deserializeAvcDecoderConfigurationRecord(description)
+  }
+
+  expect(parse(sps.length, pps.length)).not.toBeNull()
+
+  for (const length of [8, 12, 20]) {
+    expect(parse(length, pps.length)).toBeNull()
+  }
+
+  for (let length = 2; length < pps.length; length++) {
+    expect(parse(sps.length, length)).toBeNull()
+  }
+})
+
+test.each([
+  ['4:2:0', '684abe3cb3002c'],
+  ['4:4:4', '684abe3c44c00044'],
+])(
+  'accepts a %s scaling matrix when avc3 supplies its SPS in-band',
+  (_format, hex) => {
+    // Both libx264 PPSs signal 8x8 transforms. The chroma format in the
+    // in-band SPS determines whether there are eight or twelve list flags.
+    const pps = Buffer.from(hex, 'hex')
+    const description = Buffer.concat([
+      Buffer.from([1, 100, 0, 10, 255, 224, 1, 0, pps.length]),
+      pps,
+    ])
+
+    expect(deserializeAvcDecoderConfigurationRecord(description)).toBeNull()
+    expect(
+      deserializeAvcDecoderConfigurationRecord(description, true),
+    ).not.toBeNull()
+  },
+)

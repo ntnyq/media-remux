@@ -7,9 +7,9 @@
  */
 // Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
 import { type TrackType } from '../output';
-import { parseAacAudioSpecificConfig } from '../../shared/aac-misc';
+import { InvalidAacDescriptionError, parseAacAudioSpecificConfig } from '../../shared/aac-misc';
 import { type AacCodecInfo, type AudioCodec, DTS_FOURCCS, type DtsFourCc, extractAudioCodecString, extractColorSpace, extractVideoCodecString, type MediaCodec, OPUS_SAMPLE_RATE, parsePcmCodec, PCM_AUDIO_CODECS, type PcmAudioCodec, PRORES_FOURCCS, type ProresFourCc, type VideoCodec } from '../codec';
-import { type Av1CodecInfo, av1CodecInfoHasColorInfo, type AvcDecoderConfigurationRecord, extractAv1CodecInfoFromPacket, extractProresCodecInfoFromPacket, extractVp9CodecInfoFromPacket, FlacBlockType, type HevcDecoderConfigurationRecord, type ProresCodecInfo, type Vp9CodecInfo, vp9CodecInfoHasColorInfo, parseEac3Config, getEac3SampleRate, getEac3ChannelCount, extractDtsFourCcFromPacket, parseDtsSpecificBox, DTS_SPECIFIC_BOX_SIZE, AC3_ACMOD_CHANNEL_COUNTS, extractAvcDecoderConfigurationRecord, extractHevcDecoderConfigurationRecord, deserializeAvcDecoderConfigurationRecord, deserializeHevcDecoderConfigurationRecord, HevcNalUnitType, parseAvcSps, parseHevcSps } from '../codec-data';
+import { type Av1CodecInfo, av1CodecInfoHasColorInfo, type AvcDecoderConfigurationRecord, extractAv1CodecInfoFromPacket, extractProresCodecInfoFromPacket, extractVp9CodecInfoFromPacket, FlacBlockType, type HevcDecoderConfigurationRecord, type ProresCodecInfo, type Vp9CodecInfo, vp9CodecInfoHasColorInfo, parseEac3Config, getEac3SampleRate, getEac3ChannelCount, extractDtsFourCcFromPacket, parseDtsSpecificBox, DTS_SPECIFIC_BOX_SIZE, AC3_ACMOD_CHANNEL_COUNTS, deserializeAvcDecoderConfigurationRecord, deserializeHevcDecoderConfigurationRecord, HevcNalUnitType, parseHevcSps } from '../codec-data';
 import { Demuxer } from '../demuxer';
 import { Input, InputDisposedError } from '../input';
 import { type InputAudioTrackBacking, type InputTrackBacking, type InputVideoTrackBacking } from '../input-track';
@@ -18,7 +18,7 @@ import { assert, binarySearchLessOrEqual, bytesToHexString, COLOR_PRIMARIES_MAP_
 import { EncodedPacket, PLACEHOLDER_DATA } from '../packet';
 import { buildIsobmffMimeType, type IsobmffColorInformation, parsePsshBoxContents, psshBoxesAreEqual, type PsshBox } from './isobmff-misc';
 import { MAX_BOX_HEADER_SIZE, MIN_BOX_HEADER_SIZE, readBoxHeader, readDataBox, readFixed_16_16, readFixed_2_30, readEsDescriptor, readMetadataStringShort } from './isobmff-reader';
-import { FileSlice, readBytes, readF64Be, readI16Be, readI32Be, readI64Be, Reader, readU16Be, readU24Be, readU32Be, readU64Be, readU8, readAscii } from '../reader';
+import { FileSlice, FileSliceBoundsError, readBytes, readF64Be, readI16Be, readI32Be, readI64Be, Reader, readU16Be, readU24Be, readU32Be, readU64Be, readU8, readAscii } from '../reader';
 import { DEFAULT_TRACK_DISPOSITION, type MetadataTags, RichImageData, type TrackDisposition } from '../metadata';
 import { AC3_SAMPLE_RATES } from '../../shared/ac3-misc';
 import { Bitstream } from '../../shared/bitstream';
@@ -180,6 +180,7 @@ type FragmentSummary = {
     moofSize: number;
     trackIds: Set<number>; // The tracks with samples in the fragment
 };
+type MediaDataRange = { start: number; end: number };
 type TrackEncryptionInfo = {
     scheme: 'cenc' | 'cens' | 'cbcs';
     defaultKid: string | null;
@@ -219,11 +220,16 @@ const FRAGMENT_HEADER_READ_LENGTHS = new Map([
     ['tfhd', 32], ['tfdt', 12], ['trun', 16], ['saiz', 17], ['saio', 24], ['senc', 8],
 ]);
 const MAX_FRAGMENT_CACHE_ENTRIES = 128;
+const MAX_MEDIA_DATA_CHECKPOINTS = 128;
 const FRAGMENT_INDEX_PAGE_SIZE = 16 * 1024;
 const MAX_FRAGMENT_INDEX_PAGES = 4;
 export class IsobmffDemuxer extends Demuxer {
     reader: Reader;
     moovEnd: number | null = null;
+    private mediaDataCheckpoints: MediaDataRange[] = [];
+    private mediaDataCount = 0;
+    private mediaDataStride = 1;
+    private lastMediaDataEnd = 0;
     boxParserQueue: Promise<unknown> = Promise.resolve();
     sampleTablePromises = new WeakMap<InternalTrack, Promise<SampleTable>>();
     currentTrack: InternalTrack | null = null;
@@ -307,9 +313,50 @@ export class IsobmffDemuxer extends Demuxer {
         const end = startPos + boxInfo.totalSize;
         if (!Number.isSafeInteger(boxInfo.totalSize) || !Number.isSafeInteger(end)
             || (fileEnd !== null && end > fileEnd)) {
+            if (boxInfo.name === 'mdat') {
+                throw new InvalidIsobmffInputError('Invalid MP4 mdat extent for sample payloads.');
+            }
             throw new InvalidIsobmffInputError('Top-level box extends beyond the input or has an unsafe size.');
         }
         return { slice, boxInfo };
+    }
+    /** Keep a sparse, ordered index even for files with one mdat per fragment. */
+    private rememberMediaData(range: MediaDataRange) {
+        if (range.end <= this.lastMediaDataEnd)
+            return; // A seek or a second track revisited an already indexed box.
+        this.lastMediaDataEnd = range.end;
+        if (this.mediaDataCount++ % this.mediaDataStride !== 0)
+            return;
+        if (this.mediaDataCheckpoints.length === MAX_MEDIA_DATA_CHECKPOINTS) {
+            this.mediaDataCheckpoints = this.mediaDataCheckpoints.filter((_, index) => index % 2 === 0);
+            this.mediaDataStride *= 2;
+        }
+        this.mediaDataCheckpoints.push(range);
+    }
+    /** Only walk from verified top-level boundaries. Sample and TFRA offsets are untrusted. */
+    async findMediaDataRange(offset: number, previous: MediaDataRange | null) {
+        const index = binarySearchLessOrEqual(this.mediaDataCheckpoints, offset, range => range.start);
+        const checkpoint = this.mediaDataCheckpoints[index];
+        if (checkpoint && offset < checkpoint.end)
+            return checkpoint;
+        let position = checkpoint?.end ?? 0;
+        if (previous && previous.end <= offset)
+            position = Math.max(position, previous.end);
+        if (this.moovEnd !== null && this.moovEnd <= offset)
+            position = Math.max(position, this.moovEnd);
+        while (position <= offset) {
+            const header = await this.readTopLevelBox(position);
+            if (!header)
+                break;
+            position += header.boxInfo.totalSize;
+            if (header.boxInfo.name === 'mdat') {
+                const range = { start: header.slice.filePos, end: position };
+                this.rememberMediaData(range);
+                if (range.start <= offset && offset < range.end)
+                    return range;
+            }
+        }
+        return null;
     }
     readMetadata() {
         return this.metadataPromise ??= (async () => {
@@ -322,6 +369,11 @@ export class IsobmffDemuxer extends Demuxer {
                     break;
                 const startPos = currentPos;
                 const { slice, boxInfo } = header;
+                currentPos += boxInfo.totalSize;
+                if (boxInfo.name === 'mdat')
+                    this.rememberMediaData({ start: slice.filePos, end: currentPos });
+                if (foundMovieBoxes)
+                    continue; // Check all remaining top-level extents in regular MP4.
                 if ((boxInfo.name === 'ftyp' || boxInfo.name === 'styp') && slice.remainingLength >= 4) {
                     const majorBrand = readAscii(slice, 4);
                     this.isQuickTime = majorBrand === 'qt  ';
@@ -350,7 +402,8 @@ export class IsobmffDemuxer extends Demuxer {
                         && this.reader.fileSize !== null
                         && this.reader.fileSize > startPos + boxInfo.totalSize; // There's more after the moov box
                     foundMovieBoxes = true;
-                    break;
+                    if (this.isFragmented)
+                        break; // Fragment traversal checks later headers on demand.
                 }
                 else if (boxInfo.name === 'moof') {
                     if (!this.input._initInput) {
@@ -363,7 +416,6 @@ export class IsobmffDemuxer extends Demuxer {
                     foundMovieBoxes = true;
                     break;
                 }
-                currentPos = startPos + boxInfo.totalSize;
             }
             if (!foundMovieBoxes && this.input._initInput) {
                 // A segment file is allowed to hold zero fragments, in which case there's no moof box to key off of.
@@ -711,6 +763,18 @@ export class IsobmffDemuxer extends Demuxer {
                 throw new InvalidIsobmffInputError('Truncated nested MP4 box header.');
             }
         }
+        catch (error) {
+            const failure = error instanceof FileSliceBoundsError
+                ? new InvalidIsobmffInputError('Truncated MP4 box payload.', { cause: error })
+                : error;
+            // A malformed buffered sample entry only prevents copying its own track.
+            // Keep source, cancellation and outer movie errors on the original path.
+            if (fromFile || !this.currentTrack
+                || !(failure instanceof InvalidIsobmffInputError || failure instanceof InvalidAacDescriptionError)) {
+                throw failure;
+            }
+            this.currentTrack.trackValidationError ??= failure;
+        }
         finally {
             this.boxNestingDepth--;
         }
@@ -812,6 +876,11 @@ export class IsobmffDemuxer extends Demuxer {
                 containerSlice.filePos = boxEndPos;
                 return true; // Unknown/free boxes do not need a payload read.
             }
+        }
+        else {
+            // Buffered sample entries share their backing bytes with sibling boxes.
+            // Give each parser only its own payload, just as for file-backed leaves.
+            slice = slice.slice(contentStartPos, boxInfo.contentSize);
         }
         switch (boxInfo.name) {
             case 'mdia':
@@ -1143,10 +1212,19 @@ export class IsobmffDemuxer extends Demuxer {
                             if (codecName === 'avc1' || codecName === 'avc3') {
                                 track.info.codec = 'avc';
                                 track.info.avcType = codecName === 'avc1' ? 1 : 3;
+                                // avc3 can carry parameter sets in the samples, but still needs avcC framing.
+                                const config = track.info.avcCodecInfo;
+                                if (!config || (codecName === 'avc1'
+                                    && (!config.sequenceParameterSets.length || !config.pictureParameterSets.length))) {
+                                    track.trackValidationError ??= new InvalidIsobmffInputError('Invalid avcC configuration in MP4 video track.');
+                                }
                             }
                             else if (codecName === 'hvc1' || codecName === 'hev1') {
                                 track.info.codec = 'hevc';
                                 track.info.hevcType = codecName;
+                                if (!track.info.hevcCodecInfo) {
+                                    track.trackValidationError ??= new InvalidIsobmffInputError('Invalid hvcC configuration in MP4 video track.');
+                                }
                             }
                             else if (codecName === 'vp08') {
                                 track.info.codec = 'vp8';
@@ -1156,6 +1234,9 @@ export class IsobmffDemuxer extends Demuxer {
                             }
                             else if (codecName === 'av01') {
                                 track.info.codec = 'av1';
+                                if (!track.info.av1CodecInfo) {
+                                    track.trackValidationError ??= new InvalidIsobmffInputError('Invalid av1C configuration in MP4 video track.');
+                                }
                             }
                             else if ((PRORES_FOURCCS as readonly string[]).includes(lowercaseBoxName)) {
                                 track.info.codec = 'prores';
@@ -1452,45 +1533,38 @@ export class IsobmffDemuxer extends Demuxer {
                 ;
                 break;
             case 'avcC':
-                {
-                    const track = this.currentTrack;
-                    if (!track || track.info?.type !== 'video') {
-                        break;
-                    }
-                    if (boxInfo.contentSize === 0) {
-                        // avcC box is empty, let's treat this like an Annex B stream
-                        break;
-                    }
-                    track.info.codecDescription = readBytes(slice, boxInfo.contentSize);
-                    const sps = deserializeAvcDecoderConfigurationRecord(track.info.codecDescription)
-                        ?.sequenceParameterSets[0];
-                    const spsInfo = sps && parseAvcSps(sps);
-                    if (spsInfo && !track.info.hasPixelAspectRatioBox) {
-                        applyPixelAspectRatio(track, spsInfo.pixelAspectRatio);
-                    }
-                }
-                ;
-                break;
             case 'hvcC':
                 {
                     const track = this.currentTrack;
                     if (!track || track.info?.type !== 'video') {
                         break;
                     }
-                    if (boxInfo.contentSize === 0) {
-                        // hvcC box is empty, let's treat this like an Annex B stream
+                    if (track.info.codecDescription) {
+                        track.trackValidationError ??= new InvalidIsobmffInputError('Duplicate MP4 video decoder configuration.');
                         break;
                     }
-                    track.info.codecDescription = readBytes(slice, boxInfo.contentSize);
-                    const config = deserializeHevcDecoderConfigurationRecord(track.info.codecDescription);
-                    if (config?.configurationVersion !== 1) {
-                        track.trackValidationError ??= new InvalidIsobmffInputError('Invalid hvcC configuration in MP4 video track.');
-                        break;
+                    const description = readBytes(slice, boxInfo.contentSize);
+                    track.info.codecDescription = description;
+                    if (boxInfo.name === 'avcC') {
+                        track.info.avcCodecInfo = deserializeAvcDecoderConfigurationRecord(
+                            description, track.internalCodecId?.toLowerCase() === 'avc3',
+                        );
+                        const spsInfo = track.info.avcCodecInfo?.firstSpsInfo;
+                        if (spsInfo && !track.info.hasPixelAspectRatioBox) {
+                            applyPixelAspectRatio(track, spsInfo.pixelAspectRatio);
+                        }
                     }
-                    const sps = config.arrays.find(x => x.nalUnitType === HevcNalUnitType.SPS_NUT)?.nalUnits[0];
-                    const spsInfo = sps && parseHevcSps(sps);
-                    if (spsInfo && !track.info.hasPixelAspectRatioBox) {
-                        applyPixelAspectRatio(track, spsInfo.pixelAspectRatio);
+                    else {
+                        const config = description.length >= 23 && deserializeHevcDecoderConfigurationRecord(description);
+                        if (!config || config.configurationVersion !== 1) {
+                            break;
+                        }
+                        track.info.hevcCodecInfo = config;
+                        const sps = config.arrays.find(x => x.nalUnitType === HevcNalUnitType.SPS_NUT)?.nalUnits[0];
+                        const spsInfo = sps && parseHevcSps(sps);
+                        if (spsInfo && !track.info.hasPixelAspectRatioBox) {
+                            applyPixelAspectRatio(track, spsInfo.pixelAspectRatio);
+                        }
                     }
                 }
                 ;
@@ -1531,7 +1605,7 @@ export class IsobmffDemuxer extends Demuxer {
                         break;
                     }
                     const description = readBytes(slice, boxInfo.contentSize);
-                    if (description.length < 4 || description[0] !== 0x81) {
+                    if (track.info.codecDescription || description.length < 4 || description[0] !== 0x81) {
                         track.trackValidationError ??= new InvalidIsobmffInputError('Invalid av1C configuration in MP4 video track.');
                         break;
                     }
@@ -1607,14 +1681,19 @@ export class IsobmffDemuxer extends Demuxer {
                     if (!track || track.info?.type !== 'video') {
                         break;
                     }
+                    if (boxInfo.contentSize !== 8) {
+                        track.trackValidationError ??= new InvalidIsobmffInputError('Invalid MP4 pasp payload size.');
+                        break;
+                    }
                     const num = readU32Be(slice);
                     const den = readU32Be(slice);
-                    // https://github.com/Vanilagy/mediabunny/issues/362
-                    if (num > 0 && den > 0) {
-                        // Explicit container signaling wins regardless of box order.
-                        track.info.hasPixelAspectRatioBox = true;
-                        applyPixelAspectRatio(track, { num, den });
+                    if (num === 0 || den === 0) {
+                        track.trackValidationError ??= new InvalidIsobmffInputError('MP4 pasp spacing must be positive.');
+                        break;
                     }
+                    // Explicit container signaling wins regardless of box order.
+                    track.info.hasPixelAspectRatioBox = true;
+                    applyPixelAspectRatio(track, { num, den });
                 }
                 ;
                 break;
@@ -1645,9 +1724,21 @@ export class IsobmffDemuxer extends Demuxer {
                         break;
                     }
                     slice.skip(4); // Version + flags
-                    const { objectTypeIndication, decoderSpecificInfo } = readEsDescriptor(slice);
+                    const descriptor = readEsDescriptor(slice);
+                    if (!descriptor) {
+                        track.trackValidationError ??= new InvalidIsobmffInputError('Invalid MP4 esds descriptor.');
+                        break;
+                    }
+                    const { objectTypeIndication, decoderSpecificInfo } = descriptor;
                     if (objectTypeIndication === 0x40 || objectTypeIndication === 0x67) {
                         track.info.codec = 'aac';
+                        // The muxer needs the sample format before any AAC packets are submitted.
+                        if (!decoderSpecificInfo) {
+                            track.trackValidationError ??= objectTypeIndication === 0x67
+                                ? new UnsupportedIsobmffInputError('MP4 MPEG-2 AAC without an AudioSpecificConfig is unsupported.')
+                                : new InvalidIsobmffInputError('Missing MP4 AAC configuration.');
+                            break;
+                        }
                         track.info.aacCodecInfo = {
                             isMpeg2: objectTypeIndication === 0x67,
                             objectType: null,
@@ -2536,6 +2627,7 @@ export class IsobmffDemuxer extends Demuxer {
     }
 }
 abstract class IsobmffTrackBacking implements InputTrackBacking {
+    private mediaDataRange: MediaDataRange | null = null;
     packetToSampleIndex = new WeakMap<EncodedPacket, number>();
     packetToFragmentLocation = new WeakMap<EncodedPacket, {
         fragment: Fragment;
@@ -2751,12 +2843,21 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
     /**
      * Validates payload extents during metadata inspection without reading encoded bytes.
      */
-    private validateSampleRange(offset: number, size: number) {
+    private async validateSampleRange(offset: number, size: number) {
         const end = offset + size;
-        const fileSize = this.internalTrack.demuxer.reader.fileSizeNonStrict;
+        const demuxer = this.internalTrack.demuxer;
+        const fileSize = demuxer.reader.fileSizeNonStrict;
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size < 0
             || !Number.isSafeInteger(end) || (fileSize !== null && end > fileSize)) {
             throw new InvalidIsobmffInputError('MP4 sample payload extends beyond the input.');
+        }
+        let range = this.mediaDataRange;
+        if (!range || offset < range.start || offset >= range.end) {
+            range = await demuxer.findMediaDataRange(offset, range);
+            this.mediaDataRange = range;
+        }
+        if (!range || end > range.end) {
+            throw new InvalidIsobmffInputError('MP4 sample payload is outside a top-level mdat payload.');
         }
     }
     private getEditEnd() {
@@ -2801,7 +2902,7 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
         }
         throw new UnsupportedIsobmffInputError('Unsupported MP4 edit list: media edit trims sample presentation.');
     }
-    private assertSupportedTrack() {
+    protected assertSupportedTrack() {
         if (this.internalTrack.trackValidationError) {
             throw this.internalTrack.trackValidationError;
         }
@@ -2816,7 +2917,7 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
         if (!sampleInfo) {
             return null;
         }
-        this.validateSampleRange(sampleInfo.sampleOffset, sampleInfo.sampleSize);
+        await this.validateSampleRange(sampleInfo.sampleOffset, sampleInfo.sampleSize);
         const duration = this.applyEditListDuration(sampleInfo.presentationTimestamp, sampleInfo.duration);
         if (duration === null) {
             return null;
@@ -2867,7 +2968,7 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
         const trackData = fragment.trackData.get(this.internalTrack.id)!;
         const fragmentSample = await trackData.samples.get(sampleIndex, !options.metadataOnly);
         assert(fragmentSample);
-        this.validateSampleRange(fragmentSample.byteOffset, fragmentSample.byteSize);
+        await this.validateSampleRange(fragmentSample.byteOffset, fragmentSample.byteSize);
         const duration = this.applyEditListDuration(fragmentSample.presentationTimestamp, fragmentSample.duration);
         if (duration === null) {
             return null;
@@ -3075,17 +3176,8 @@ class IsobmffVideoTrackBacking extends IsobmffTrackBacking implements InputVideo
             return null;
         }
         return this.decoderConfigPromise ??= (async (): Promise<VideoDecoderConfig> => {
-            if (this.internalTrack.info.codec === 'avc' && !this.internalTrack.info.codecDescription) {
-                const firstPacket = await this.getFirstPacket({});
-                this.internalTrack.info.avcCodecInfo
-                    = firstPacket && extractAvcDecoderConfigurationRecord(firstPacket.data);
-            }
-            else if (this.internalTrack.info.codec === 'hevc' && !this.internalTrack.info.codecDescription) {
-                const firstPacket = await this.getFirstPacket({});
-                this.internalTrack.info.hevcCodecInfo
-                    = firstPacket && extractHevcDecoderConfigurationRecord(firstPacket.data);
-            }
-            else if (this.internalTrack.info.codec === 'vp9'
+            this.assertSupportedTrack();
+            if (this.internalTrack.info.codec === 'vp9'
                 && (!this.internalTrack.info.vp9CodecInfo
                     // The codec info extracted from vpcC may claim the color space is "undefined"
                     || !vp9CodecInfoHasColorInfo(this.internalTrack.info.vp9CodecInfo))) {
@@ -3168,6 +3260,7 @@ class IsobmffAudioTrackBacking extends IsobmffTrackBacking implements InputAudio
         return edit ? (edit.mediaTime - track.editListOffset) / track.timescale : undefined;
     }
     override getCodec(): AudioCodec | null {
+        this.assertSupportedTrack();
         return this.internalTrack.info.codec;
     }
     getNumberOfChannels() {

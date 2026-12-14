@@ -18,6 +18,42 @@ function sample(
   }
 }
 
+test('captures inherited descriptor fields once when appending and updating samples', async () => {
+  const { store } = memoryFiles()
+  let reads = 0
+
+  class Descriptor implements FragmentSample {
+    timestamp = 0
+    decodeTimestamp = 0
+    duration = 1 / 24
+    type = 'delta' as const
+    timescaleUnitsToNextSample = 2400
+    mediaOffset = 0
+
+    get size() {
+      reads++
+
+      return 1
+    }
+  }
+
+  try {
+    const descriptor = new Descriptor()
+    const id = await store.append(1, descriptor, Uint8Array.of(42))
+
+    assert.equal(id, 0)
+    assert.equal(reads, 1)
+    assert.deepEqual(await store.get(1, id), { ...sample(0), mediaOffset: 0 })
+    descriptor.timestamp = 1
+    await store.set(1, id, descriptor)
+    assert.equal(reads, 2)
+    assert.equal((await store.get(1, id)).timestamp, 1)
+    assert.deepEqual(await store.readMedia(1, 0, 1), Uint8Array.of(42))
+  } finally {
+    await store.dispose()
+  }
+})
+
 test('updates paged records after eviction and compacts released prefixes with queued tails', async () => {
   const temporary = await temporaryFragmentSamples()
   const { store } = temporary

@@ -18,6 +18,7 @@ const requiredPlayback = [
   'offset-normalized-audio',
   'edited-audio-copy',
   'edited-audio-normalized',
+  'mkv-preroll-normalized',
   'normalized-mixed-audio',
   'normalized-mp3-preroll',
 ]

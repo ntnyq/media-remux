@@ -403,8 +403,9 @@ async function createPacketTrack(
     await reader.slice(data.data, size),
     size,
   ).slice()
+  const aac = isVideo ? undefined : readAacLcConfig(description, 'MKV')
 
-  if (isVideo) {
+  if (!aac) {
     const config = avcDecoderConfig(description, 'MKV')
     const containerColorInformation = track.video
       ? await readVideoMetadata(reader, track.video, config)
@@ -422,12 +423,11 @@ async function createPacketTrack(
     }
   }
 
-  const aac = readAacLcConfig(description, 'MKV')
-
   return {
     kind: MEDIA_TRACK_KIND.audio,
     codec: MEDIA_CODEC.aac,
     config: aac.config,
+    audioEditStart: 0,
     packets: readPackets.bind(undefined, aac.frameDuration),
   }
 
@@ -447,6 +447,13 @@ async function createPacketTrack(
     skipPackets = 0,
   ) {
     let sequence = 0
+    let audioOrigin = 0
+    let originSequence = 0
+    let pendingAudio: EncodedPacket | undefined
+    const roundingLimit = Math.min(
+      (track.timestampScale * tick) / 1e9,
+      nominalDuration / 2,
+    )
 
     for await (const block of readMkvBlocks(reader, segment, track, tick)) {
       if (block.lacing !== 0) {
@@ -466,11 +473,60 @@ async function createPacketTrack(
         reader,
         block,
       )
-      const duration = isUndefined(block.duration)
+      let timestamp = block.timestamp
+
+      if (aac) {
+        // A pair of rounded block timestamps can be off by less than one
+        // tick. Anchor each contiguous run to its first PTS to avoid drift.
+        const expected =
+          audioOrigin + (sequence - originSequence) * nominalDuration
+
+        if (
+          sequence > 0 &&
+          Math.abs(timestamp - expected) + 1e-9 < roundingLimit
+        ) {
+          timestamp = expected
+        } else {
+          audioOrigin = timestamp
+          originSequence = sequence
+        }
+      }
+
+      // Laced AAC frames are contiguous on the sample clock. Only the last
+      // frame can be shortened. Preserve the original block end after rounding.
+      const lastDuration = isUndefined(block.duration)
         ? nominalDuration
-        : block.duration / sizes.length
-      const decodeDuration =
-        isVideo && duration > 0 ? duration : nominalDuration
+        : block.duration -
+          (sizes.length - 1) * nominalDuration +
+          (block.timestamp - timestamp)
+
+      if (
+        aac &&
+        (block.duration === 0 ||
+          (lastDuration >= 0 &&
+            Math.round(lastDuration * aac.config.sampleRate) === 0))
+      ) {
+        throw createRemuxError(
+          REMUX_ERROR_CODE.unsupportedMediaFeature,
+          'An MKV AAC frame with zero duration on the MP4 audio clock cannot be preserved.',
+        )
+      }
+
+      if (!Number.isFinite(lastDuration) || lastDuration < 0) {
+        throw invalidMkv('Invalid MKV block duration for its frame count.')
+      }
+
+      if (pendingAudio) {
+        // A following PTS bounds the preceding frame's presentation even if
+        // the block's declared duration overlaps it. Keep the AAC decode clock.
+        const interval = timestamp - pendingAudio.timestamp
+
+        yield interval >= 0 && interval < pendingAudio.duration
+          ? pendingAudio.clone({ duration: interval })
+          : pendingAudio
+        pendingAudio = undefined
+      }
+
       let position = firstFrameOffset
 
       for (const [index, byteLength] of sizes.entries()) {
@@ -483,18 +539,38 @@ async function createPacketTrack(
         const bytes = metadataOnly
           ? new Uint8Array(0)
           : readBytes(await reader.slice(position, byteLength), byteLength)
-
-        yield new EncodedPacket(
+        const duration =
+          index + 1 === sizes.length ? lastDuration : nominalDuration
+        // CodecDelay has nanosecond precision even inside an AAC lace.
+        const frameTime = timestamp + index * nominalDuration
+        const packet = new EncodedPacket(
           bytes,
           !isVideo || block.isKey ? PACKET_TYPE.key : PACKET_TYPE.delta,
-          block.timestamp + index * duration,
+          aac && Math.abs(frameTime) <= 1e-9 ? 0 : frameTime,
           duration,
           sequence++,
           byteLength,
-          { decodeDuration },
+          {
+            decodeDuration:
+              isVideo && duration > 0 ? duration : nominalDuration,
+          },
         )
+
+        if (aac && index + 1 === sizes.length) {
+          pendingAudio = packet
+        } else {
+          yield packet
+        }
+
         position += byteLength
       }
+    }
+
+    if (pendingAudio) {
+      // MP4 uses the final sample's decode duration to recover its end time.
+      yield pendingAudio.clone({
+        sideData: { decodeDuration: pendingAudio.duration },
+      })
     }
   }
 }

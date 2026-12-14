@@ -223,14 +223,14 @@ export type WorkerResponse =
  */
 export interface MediaWorkerScope {
   /**
-   * Registers a listener for parent-to-Worker messages.
+   * Registers a listener for parent-to-Worker messages or deserialization errors.
    *
    * @param type - Dedicated Worker message event name.
-   * @param listener - Callback receiving an untrusted request in event.data.
+   * @param listener - Callback receiving the request or its messageerror event.
    * @returns Nothing; listener registration is synchronous.
    */
   addEventListener: (
-    type: 'message',
+    type: 'message' | 'messageerror',
     listener: (event: MessageEvent<unknown>) => void,
   ) => void
 
@@ -242,7 +242,7 @@ export interface MediaWorkerScope {
    * @returns Nothing; an already running callback is unaffected.
    */
   removeEventListener: (
-    type: 'message',
+    type: 'message' | 'messageerror',
     listener: (event: MessageEvent<unknown>) => void,
   ) => void
 

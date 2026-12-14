@@ -41,22 +41,34 @@ export const readFixed_2_30 = (slice: FileSlice) => {
 };
 export const readIsomVariableInteger = (slice: FileSlice) => {
     let result = 0;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 4 && slice.remainingLength; i++) {
         result <<= 7;
         const nextByte = readU8(slice);
         result |= nextByte & 0x7f;
         if ((nextByte & 0x80) === 0) {
-            break;
+            return result;
         }
     }
-    return result;
+    return null; // A fourth continuation bit leaves the length unterminated.
 };
-export const readEsDescriptor = (slice: FileSlice) => {
-    const tag = readU8(slice);
-    if (tag !== 0x03) {
-        throw new Error('Invalid esds: expected ES_Descriptor.');
+/** A nested descriptor cannot use bytes belonging to the following descriptor. */
+const readDescriptorPayload = (parent: FileSlice, tag: number) => {
+    if (parent.remainingLength < 2 || readU8(parent) !== tag) {
+        return null;
     }
-    readIsomVariableInteger(slice); // Length
+    const size = readIsomVariableInteger(parent);
+    if (size === null || size > parent.remainingLength) {
+        return null;
+    }
+    const payload = parent.slice(parent.filePos, size);
+    parent.skip(size);
+    return payload;
+};
+export const readEsDescriptor = (box: FileSlice) => {
+    const slice = readDescriptorPayload(box, 0x03);
+    if (!slice || slice.length < 3) {
+        return null;
+    }
     slice.skip(2); // ES ID
     const mixed = readU8(slice);
     const streamDependenceFlag = (mixed & 0x80) !== 0;
@@ -66,29 +78,28 @@ export const readEsDescriptor = (slice: FileSlice) => {
         slice.skip(2);
     }
     if (urlFlag) {
+        if (!slice.remainingLength) {
+            return null;
+        }
         const urlLength = readU8(slice);
         slice.skip(urlLength);
     }
     if (ocrStreamFlag) {
         slice.skip(2);
     }
-    const decoderConfigTag = readU8(slice);
-    if (decoderConfigTag !== 0x04) {
-        throw new Error('Invalid esds: expected DecoderConfigDescriptor.');
+    const config = readDescriptorPayload(slice, 0x04);
+    if (!config || config.length < 13) {
+        return null;
     }
-    const decoderConfigDescriptorLength = readIsomVariableInteger(slice); // Length
-    const payloadStart = slice.filePos;
-    const objectTypeIndication = readU8(slice);
-    slice.skip(1 + 3 + 4 + 4);
+    const objectTypeIndication = readU8(config);
+    config.skip(1 + 3 + 4 + 4);
     let decoderSpecificInfo: Uint8Array | null = null;
-    if (decoderConfigDescriptorLength > slice.filePos - payloadStart) {
-        // There's a DecoderSpecificInfo at the end, let's read it
-        const decoderSpecificInfoTag = readU8(slice);
-        if (decoderSpecificInfoTag !== 0x05) {
-            throw new Error('Invalid esds: expected DecoderSpecificInfo.');
+    if (config.remainingLength) {
+        const info = readDescriptorPayload(config, 0x05);
+        if (!info) {
+            return null;
         }
-        const decoderSpecificInfoLength = readIsomVariableInteger(slice);
-        decoderSpecificInfo = readBytes(slice, decoderSpecificInfoLength);
+        decoderSpecificInfo = readBytes(info, info.length);
     }
     return {
         objectTypeIndication,
