@@ -1,15 +1,84 @@
+import assert from 'node:assert/strict'
 import { expect, test, vi } from 'vitest'
 import { concatMedia, remuxMedia } from '../../src'
 import { createDecodeTimeline } from '../../src/core/decodeTimeline'
+import { openMediaInput } from '../../src/core/input/openMediaInput'
 import { inspectTracks } from '../../src/core/mediaTracks'
 import type { OutputSegment, VideoPacketTrack } from '../../src/types'
 import {
   GLOBAL_TIMESCALE,
   MAX_MP4_UINT32,
 } from '../../src/vendor/mediabunny/src/isobmff/isobmff-muxer'
+import { EncodedVideoPacketSource } from '../../src/vendor/mediabunny/src/media-source'
+import { Output } from '../../src/vendor/mediabunny/src/output'
+import { Mp4OutputFormat } from '../../src/vendor/mediabunny/src/output-format'
 import { EncodedPacket } from '../../src/vendor/mediabunny/src/packet'
+import { StreamTarget } from '../../src/vendor/mediabunny/src/target'
 import { diskStorage, fixture, memoryTarget, packets } from '../helpers/media'
+import { boxPayloads } from '../helpers/mp4Boxes'
 import { indexedMp4 } from '../helpers/mp4Index'
+
+test.each(['memory', 'disk'])(
+  'infers continuous DTS across open GOPs with %s storage',
+  async mode => {
+    const target = memoryTarget()
+    const storage = mode === 'disk' ? await diskStorage() : undefined
+    const output = new Output({
+      format: new Mp4OutputFormat({
+        fastStart: 'fragmented',
+        minimumFragmentDuration: 0,
+        _fragmentIndexStore: storage?.fragmentIndex,
+        _fragmentSampleStore: storage?.fragmentSamples,
+      }),
+      target: new StreamTarget(target.writable),
+    })
+    const input = await openMediaInput(await fixture('video.mp4'))
+    const track = input.tracks.find(candidate => candidate.kind === 'video')
+
+    assert.ok(track)
+    const source = new EncodedVideoPacketSource(track.codec)
+
+    output.addVideoTrack(source, { decoderConfig: track.config })
+    input.dispose()
+    await output.start()
+    // The second GOP's leading pictures present before its keyframe. Its
+    // last DTS already equals the next keyframe's PTS, so use the last step.
+    const pts = [0, 1, 4, 2, 3, 6, 5]
+
+    for (const timestamp of pts) {
+      const type = [0, 4, 6].includes(timestamp) ? 'key' : 'delta'
+
+      // eslint-disable-next-line no-await-in-loop -- The source consumes packets in decode order.
+      await source.add(
+        new EncodedPacket(Uint8Array.of(timestamp), type, timestamp, 1),
+      )
+    }
+
+    await output.finalize()
+    const bytes = Buffer.from(await target.blob().arrayBuffer())
+
+    expect(boxPayloads(bytes, 'moof')).toHaveLength(3)
+    const result = await openMediaInput(target.blob())
+
+    try {
+      const samples = []
+
+      for await (const sample of result.tracks[0]!.packets()) {
+        samples.push(sample)
+      }
+
+      expect(samples.map(sample => sample.timestamp)).toEqual(pts)
+      expect(samples.map(sample => sample.sideData.decodeTimestamp)).toEqual([
+        0, 1, 4, 5, 6, 7, 8,
+      ])
+      expect(samples.map(sample => sample.sideData.decodeDuration)).toEqual([
+        1, 3, 1, 1, 1, 1, 1,
+      ])
+    } finally {
+      result.dispose()
+    }
+  },
+)
 
 test('plans decode lead before writing an earlier segment with no reordering', async () => {
   const first = (

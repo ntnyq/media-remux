@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { toUint8Array, assert, isI32, isU32, last, type TransformationMatrix, IDENTITY_MATRIX, centeredTransformationMatrix, multiplyMatrices, rotationMatrix, scaleMatrix, textEncoder, COLOR_PRIMARIES_MAP, TRANSFER_CHARACTERISTICS_MAP, MATRIX_COEFFICIENTS_MAP, colorSpaceIsEmpty, UNDETERMINED_LANGUAGE, assertNever, keyValueIterator } from '../misc';
 import { type AudioCodec, generateAv1CodecConfigurationFromCodecString, parsePcmCodec, PCM_AUDIO_CODECS, type PcmAudioCodec, type SubtitleCodec, type VideoCodec } from '../codec';
 import { formatSubtitleTimestamp } from '../subtitles';
@@ -1316,7 +1316,8 @@ export const tfhd = (trackData: IsobmffTrackData) => {
 export const tfdt = (trackData: IsobmffTrackData) => {
     assert(trackData.currentChunk);
     return fullBox('tfdt', 1, 0, [
-        u64(intoTimescale(trackData.currentChunk.startTimestamp, trackData.timescale)), // Base Media Decode Time
+        // Base Media Decode Time
+        u64(intoTimescale(trackData.currentChunk.samples[0]!.decodeTimestamp, trackData.timescale)),
     ]);
 };
 /** Track Run Box: Specifies a run of contiguous samples for a given track. */

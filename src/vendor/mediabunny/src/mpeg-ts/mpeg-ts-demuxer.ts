@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Sequential AVC/ADTS subset of Mediabunny 1.66.2; see MIGRATION.md.
+// Sequential AVC/ADTS subset of Mediabunny 1.66.7; see MIGRATION.md.
 import { Bitstream } from '../../shared/bitstream';
 import { MAX_ADTS_FRAME_HEADER_SIZE, MIN_ADTS_FRAME_HEADER_SIZE, readAdtsFrameHeader, type AdtsFrameHeader } from '../adts/adts-reader';
 import { AvcNalUnitType, extractNalUnitTypeForAvc } from '../codec-data';

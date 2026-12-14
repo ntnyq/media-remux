@@ -7,8 +7,122 @@ import { MP4 } from '../../src/vendor/mediabunny/src/input-format'
 import { BlobSource } from '../../src/vendor/mediabunny/src/source'
 import { diskStorage, fixture, memoryTarget, packets } from '../helpers/media'
 import { boxPayloads } from '../helpers/mp4Boxes'
-import { fragmentedMp4 } from '../helpers/mp4Fragments'
+import { box, fragmentedMp4 } from '../helpers/mp4Fragments'
 import { indexedMp4 } from '../helpers/mp4Index'
+
+test('rejects a recognized MP4 without a movie box before writing', async () => {
+  const bytes = Buffer.from(await (await fixture('video.mp4')).arrayBuffer())
+  const [movie] = boxPayloads(bytes, 'moov')
+
+  assert.ok(movie)
+  bytes.write('free', movie.byteOffset - bytes.byteOffset - 4)
+  const target = memoryTarget()
+
+  await expect(
+    remuxMedia(new Blob([bytes]), {
+      storage: await diskStorage(),
+      writable: target.writable,
+    }),
+  ).rejects.toMatchObject({
+    code: 'INVALID_INPUT',
+    message: expect.stringMatching(/moov/u),
+  })
+  expect(target.state.writes).toEqual([])
+})
+
+test.each([
+  { edit: false, delay: '00000800', skipped: 2 },
+  { edit: true, delay: '00000800', skipped: 1 },
+  { edit: false, delay: '0000080z', skipped: 0 },
+])(
+  'applies AAC iTunSMPB delay $delay with explicit edit $edit',
+  async ({ edit, delay, skipped }) => {
+    const original = await fixture('fractional-av.mp4')
+    const bytes = Buffer.from(await original.arrayBuffer())
+    const [movie] = boxPayloads(bytes, 'moov')
+
+    assert.ok(movie)
+
+    const audioEdit = movie.lastIndexOf('edts')
+
+    expect(audioEdit).toBeGreaterThan(movie.indexOf('edts'))
+
+    if (!edit) {
+      movie.write('free', audioEdit)
+    }
+
+    const value = ` 00000000 ${delay} 00000000`
+    const data = box(
+      'data',
+      Buffer.concat([
+        Buffer.of(0, 0, 0, 1),
+        Buffer.alloc(4),
+        Buffer.from(value),
+      ]),
+    )
+    const name = box(
+      'name',
+      Buffer.concat([Buffer.alloc(4), Buffer.from('iTunSMPB')]),
+    )
+    const tag = box('----', Buffer.concat([data, name]))
+    const list = box(
+      'ilst',
+      Buffer.concat([box('covr', Buffer.alloc(128 * 1024)), tag]),
+    )
+    const metadata = box(
+      'udta',
+      box('meta', Buffer.concat([Buffer.alloc(4), list])),
+    )
+    const end = movie.byteOffset - bytes.byteOffset + movie.length
+    const artworkEnd = end + metadata.length - tag.length
+    // A 16-byte box header probe can overlap the first eight payload bytes.
+    const artworkStart = artworkEnd - 128 * 1024 + 8
+
+    bytes.writeUInt32BE(
+      movie.length + 8 + metadata.length,
+      end - movie.length - 8,
+    )
+    const input = new Blob([
+      bytes.subarray(0, end),
+      metadata,
+      bytes.subarray(end),
+    ])
+    const reader = new Input({ formats: [MP4], source: new BlobSource(input) })
+
+    try {
+      expect((await reader.getMetadataTags()).raw?.['iTunSMPB']).toBe(value)
+    } finally {
+      reader.dispose()
+    }
+
+    const source = await packets(input, 'audio')
+    const target = memoryTarget()
+    const read = vi.spyOn(BlobSource.prototype, '_read')
+
+    try {
+      await remuxMedia(input, {
+        tracks: 'audio',
+        storage: await diskStorage(),
+        writable: target.writable,
+      })
+      expect(
+        read.mock.calls.some(
+          ([start, stop]) => start < artworkEnd && stop > artworkStart,
+        ),
+      ).toBe(false)
+    } finally {
+      read.mockRestore()
+    }
+
+    expect(source[0]!.timestamp).toBeCloseTo((-skipped * 1024) / 44_100, 8)
+    const output = await packets(target.blob(), 'audio')
+
+    expect(output[0]!.timestamp).toBeCloseTo(0, 8)
+    expect(output.map(packet => packet.data)).toEqual(
+      source.slice(skipped).map(packet => packet.data),
+    )
+  },
+)
 
 test('remuxes MP4 without reading optional movie metadata payloads', async () => {
   // This fixture places moov after mdat, so adding metadata leaves chunk offsets intact.

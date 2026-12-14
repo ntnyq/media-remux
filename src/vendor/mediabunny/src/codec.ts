@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { parseAacAudioSpecificConfig } from '../shared/aac-misc';
 import { type Av1CodecInfo, av1CodecInfoHasColorInfo, type AvcDecoderConfigurationRecord, deserializeAvcDecoderConfigurationRecord, deserializeHevcDecoderConfigurationRecord, type HevcDecoderConfigurationRecord, HevcNalUnitType, parseHevcSps, type ProresCodecInfo, type Vp9CodecInfo } from './codec-data';
 import { COLOR_PRIMARIES_MAP, COLOR_PRIMARIES_MAP_INVERSE, MATRIX_COEFFICIENTS_MAP, MATRIX_COEFFICIENTS_MAP_INVERSE, TRANSFER_CHARACTERISTICS_MAP, TRANSFER_CHARACTERISTICS_MAP_INVERSE, assert, assertNever, bytesToHexString, isAllowSharedBufferSource, last, reverseBitsU32, toDataView } from './misc';

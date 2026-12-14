@@ -1,8 +1,8 @@
 # Mediabunny source migration
 
-The current base is [Mediabunny v1.66.2](https://github.com/Vanilagy/mediabunny/tree/v1.66.2) (commit `1f09bdd456b6e238fc53d1fa32b23bc9c49edacb`, MPL-2.0). The npm release supplies the TypeScript source and generated version. The matching Git tag supplies the shared helpers. The upstream source headers and license are included.
+The current base is [Mediabunny v1.66.7](https://github.com/Vanilagy/mediabunny/tree/v1.66.7) (commit `58f25e184a75d9a83406c5d2e5c20d385aee325f`, MPL-2.0). The npm release supplies the TypeScript source and generated version. The matching Git tag supplies the shared helpers. The upstream source headers and license are included.
 
-The first migration used 1.62.1 with the existing browser extension’s disk-backed MP4 patch. The current migration reconciles retained declarations and class members against 1.62.1, local source, and 1.66.2. Mediabunny ships as source inside this repository.
+The first migration used 1.62.1 with the existing browser extension’s disk-backed MP4 patch. The current migration compares the upstream changes from 1.66.2 to 1.66.7 with the locally maintained subset. Mediabunny ships as source inside this repository.
 
 ## Included subset
 
@@ -83,5 +83,13 @@ Regression tests cover sparse large-file paging and real media round trips.
 - The fragment reader keeps its paged sample tables, bounded caches, and serialized timestamp recovery.
 - The disk-backed AAC writer emits roll groups in constant space, using one previous packet of decode pre-roll for samples that have a predecessor. The compatibility path without an index store keeps one TFRA entry per indexed fragment.
 - The output target uses iterative chunk writes and retains job-specific backpressure and stream-abort handling. The packet copy path preserves the input sample set, including HEVC leading pictures.
+
+## 1.66.7 reconciliation
+
+- MP4 input without a movie box or initialization input now reports an invalid input. A standalone media segment starting with a movie fragment still reports the missing initialization input as an unsupported feature. The local sample extent checks already cover the upstream file size checks and report missing data during preflight.
+- The metadata reader recognizes freeform `----` tags by name. During remux, the reader follows movie-level `meta/ilst` or `udta/meta/ilst` by range, skips artwork and inspects freeform payloads up to 4 KiB for `iTunSMPB`. AAC tracks use its encoder delay when the media edit has no offset. The delay shifts PTS and DTS together, and the core skips fully trimmed packets. Leading empty edits retain their original duration.
+- When decode durations are absent, the in-memory and disk-backed muxers infer a continuous decode timeline across open GOPs. Both write the first sample's DTS to `tfdt`. The disk-backed muxer finalizes each duration before releasing the fragment and continues to use explicit source decode timing when available.
+- MPEG-TS retains the package's single-program contract and rejects program changes. Upstream selection of the first of multiple programs and initialization from a separate TS input are outside that contract.
+- The shared helpers and license are unchanged upstream. The new audio packet duration helper serves other demuxers. Changes to raw sample processing, encoder probes, worker creation, HLS and unrelated formats remain outside this subset.
 
 Modified sources here are authoritative and ship in published artifacts. Verify packet/timestamp parity, paging, cancellation, and stream lifecycle when changing them. Do not replace them with an unpatched npm dependency.

@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { isRecordStringString } from './misc';
 /**
  * Represents descriptive (non-technical) metadata about a media file, such as title, author, date, cover art, or other
@@ -74,6 +74,7 @@ export type MetadataTags = {
      * - MP4/QuickTime: By default, the keys refer to the names of the individual atoms in the `'ilst'` atom inside the
      * `'meta'` atom, and the values are derived from the content of the `'data'` atom inside them. When a `'keys'` atom
      * is also used, then the keys reflect the keys specified there (such as `'com.apple.quicktime.version'`).
+     * Freeform `'----'` atoms use the content of their `'name'` atom as the key.
      * Additionally, any atoms within the `'udta'` atom are dumped into here, however with unknown internal format
      * (`Uint8Array`).
      * - WebM/Matroska: `SimpleTag` elements whose target is 50 (MOVIE), either containing string or `Uint8Array`

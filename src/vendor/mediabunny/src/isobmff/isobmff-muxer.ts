@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { aacFragmentRollGroups, type Box, free, ftyp, IsobmffBoxWriter, mdat, mfra, moof, moov, sidx, styp, vtta, vttc, vtte } from './isobmff-boxes';
 import { Muxer } from '../muxer';
 import { Output, OutputAudioTrack, OutputSubtitleTrack, OutputTrack, OutputVideoTrack, type TrackType } from '../output';
@@ -865,55 +865,59 @@ export class IsobmffMuxer extends Muxer {
         };
         return sample;
     }
+    /** Start each GOP at the previous decode end, even when leading pictures precede its keyframe. */
+    private getGroupDecodeStart(track: IsobmffTrackData, firstTimestamp: number) {
+        if (track.lastTimescaleUnits === null)
+            return firstTimestamp;
+        assert(track.lastSample);
+        return Math.round(track.lastTimescaleUnits) + track.lastSample.timescaleUnitsToNextSample;
+    }
+    /** Finalize the last delta before the fragment can be written and released. */
+    private getLastDecodeDuration(track: IsobmffTrackData, nextSample: Sample, lastDecodeStep: number) {
+        assert(track.lastTimescaleUnits !== null);
+        const stepToNextKeyFrame = intoTimescale(nextSample.timestamp, track.timescale) - Math.round(track.lastTimescaleUnits);
+        // In open GOPs the decode clock can already have reached the next keyframe's PTS.
+        return stepToNextKeyFrame > 0 ? stepToNextKeyFrame : lastDecodeStep;
+    }
     private async processStoredTimestamps(track: IsobmffTrackData, nextSample?: Sample) {
         if (!track.storedGopCount)
             return;
         const store = this.formatOptions._fragmentSampleStore!;
         const decodeStart = this.formatOptions._fragmentTrackTimings?.get(track.track.id)?.decodeStart;
+        let firstTimestamp = decodeStart ?? 0;
         if (!track.storedGopHasDecodeDurations || (decodeStart === undefined && !track.lastSample)) {
             await store.sort(track.track.id, track.storedGopStart, track.storedGopCount);
+            firstTimestamp = await store.sorted(track.track.id, 0);
         }
-        track.startTimestampOffset ??= Math.min(decodeStart ?? await store.sorted(track.track.id, 0), 0);
+        track.startTimestampOffset ??= Math.min(decodeStart ?? firstTimestamp, 0);
+        const groupStart = this.getGroupDecodeStart(track, intoTimescale(decodeStart ?? firstTimestamp, track.timescale));
+        let units = groupStart;
+        let lastDecodeStep = track.lastSample?.timescaleUnitsToNextSample ?? 0;
         for (let at = 0; at < track.storedGopCount; at++) {
             const id = track.storedGopStart + at;
-            const row = await store.get(track.track.id, id);
-            const sample = sampleFromRecord(row, id);
-            if (track.storedGopHasDecodeDurations) {
-                // Keep source decode deltas, including the presentation-last sample's
-                // duration. Sorted PTS deltas are not decode deltas for VFR B-frames.
-                // Pack decode time continuously; composition offsets preserve PTS gaps.
-                const units = track.lastSample
-                    ? Math.round(track.lastTimescaleUnits!) + track.lastSample.timescaleUnitsToNextSample
-                    : intoTimescale(decodeStart ?? await store.sorted(track.track.id, 0), track.timescale);
-                sample.decodeTimestamp = units / track.timescale;
-                track.lastTimescaleUnits = units;
-                await store.set(track.track.id, id, { ...sample });
-                track.lastSample = sample;
-                continue;
-            }
-            sample.decodeTimestamp = await store.sorted(track.track.id, at);
-            const units = intoTimescale(sample.decodeTimestamp, track.timescale, false);
-            if (track.lastTimescaleUnits !== null) {
-                assert(track.lastSample);
-                const delta = Math.round(units - track.lastTimescaleUnits);
-                assert(delta >= 0);
-                track.lastTimescaleUnits += delta;
-                track.lastSample.timescaleUnitsToNextSample = delta;
-                await store.set(track.track.id, track.lastSample.storeId!, {
-                    ...track.lastSample, mediaOffset: track.lastSample.mediaOffset!,
-                });
-            }
-            else
-                track.lastTimescaleUnits = units;
-            await store.set(track.track.id, id, { ...sample });
+            const sample = sampleFromRecord(await store.get(track.track.id, id), id);
+            sample.decodeTimestamp = units / track.timescale;
+            track.lastTimescaleUnits = units;
             track.lastSample = sample;
+            // Keep explicit VFR decode deltas. Otherwise look ahead one sorted PTS so every
+            // descriptor is finalized once, before its fragment can be released.
+            if (!track.storedGopHasDecodeDurations) {
+                if (at + 1 < track.storedGopCount) {
+                    const nextTimestamp = await store.sorted(track.track.id, at + 1);
+                    const nextUnits = groupStart + (intoTimescale(nextTimestamp, track.timescale)
+                        - intoTimescale(firstTimestamp, track.timescale));
+                    lastDecodeStep = nextUnits - units;
+                    assert(lastDecodeStep >= 0);
+                    sample.timescaleUnitsToNextSample = lastDecodeStep;
+                }
+                else if (nextSample) {
+                    sample.timescaleUnitsToNextSample = this.getLastDecodeDuration(track, nextSample, lastDecodeStep);
+                }
+            }
+            units += sample.timescaleUnitsToNextSample;
+            await store.set(track.track.id, id, sample);
         }
         track.storedGopCount = 0;
-        const lastSample = track.lastSample!;
-        if (!track.storedGopHasDecodeDurations && nextSample && lastSample.timescaleUnitsToNextSample === 0) {
-            lastSample.timescaleUnitsToNextSample = Math.round(intoTimescale(nextSample.timestamp, track.timescale, false) - track.lastTimescaleUnits!);
-            await store.set(track.track.id, lastSample.storeId!, { ...lastSample, mediaOffset: lastSample.mediaOffset! });
-        }
     }
     private async writeStoredFragment(tracks: IsobmffTrackData[]) {
         const store = this.formatOptions._fragmentSampleStore!;
@@ -1150,29 +1154,32 @@ export class IsobmffMuxer extends Muxer {
             trackData.timestampProcessingQueue.length = 0;
             return;
         }
-        const sortedTimestamps = trackData.timestampProcessingQueue.map(x => x.timestamp).sort((a, b) => a - b);
+        const queue = trackData.timestampProcessingQueue;
+        const sortedTimestamps = queue.map(x => x.timestamp).sort((a, b) => a - b);
+        const firstTimestampInTimescale = intoTimescale(sortedTimestamps[0]!, trackData.timescale);
         if (this.isFragmented) {
             trackData.startTimestampOffset ??= Math.min(sortedTimestamps[0]!, 0);
         }
         else {
             trackData.startTimestampOffset ??= sortedTimestamps[0]!;
         }
-        for (let i = 0; i < trackData.timestampProcessingQueue.length; i++) {
-            const sample = trackData.timestampProcessingQueue[i]!;
-            // Since the user only supplies presentation time, but these may be out of order, we reverse-engineer from
-            // that a sensible decode timestamp. The notion of a decode timestamp doesn't really make sense
-            // (presentation timestamp & decode order are all you need), but it is a concept in ISOBMFF so we need to
-            // model it.
-            sample.decodeTimestamp = sortedTimestamps[i]!;
-            const sampleCompositionTimeOffset = intoTimescale(sample.timestamp - sample.decodeTimestamp, trackData.timescale);
+        // Assign the sorted presentation timestamps in decode order, relative to the group's decode start.
+        const groupStart = this.getGroupDecodeStart(trackData, firstTimestampInTimescale);
+        let lastDecodeStep = 0;
+        for (let i = 0; i < queue.length; i++) {
+            const sample = queue[i]!;
+            const decodeTimescaleUnits = groupStart
+                + (intoTimescale(sortedTimestamps[i]!, trackData.timescale) - firstTimestampInTimescale);
+            sample.decodeTimestamp = decodeTimescaleUnits / trackData.timescale;
+            const sampleCompositionTimeOffset = intoTimescale(sample.timestamp, trackData.timescale) - decodeTimescaleUnits;
             const durationInTimescale = intoTimescale(sample.duration, trackData.timescale);
             if (trackData.lastTimescaleUnits !== null) {
                 assert(trackData.lastSample);
-                const timescaleUnits = intoTimescale(sample.decodeTimestamp, trackData.timescale, false);
-                const delta = Math.round(timescaleUnits - trackData.lastTimescaleUnits);
+                const delta = decodeTimescaleUnits - trackData.lastTimescaleUnits;
                 assert(delta >= 0);
-                trackData.lastTimescaleUnits += delta;
+                trackData.lastTimescaleUnits = decodeTimescaleUnits;
                 trackData.lastSample.timescaleUnitsToNextSample = delta;
+                lastDecodeStep = delta;
                 if (!this.isFragmented) {
                     let lastTableEntry = last(trackData.timeToSampleTable);
                     assert(lastTableEntry);
@@ -1223,7 +1230,7 @@ export class IsobmffMuxer extends Muxer {
             }
             else {
                 // Decode timestamp of the first sample
-                trackData.lastTimescaleUnits = intoTimescale(sample.decodeTimestamp, trackData.timescale, false);
+                trackData.lastTimescaleUnits = decodeTimescaleUnits;
                 if (!this.isFragmented) {
                     trackData.timeToSampleTable.push({
                         sampleCount: 1,
@@ -1240,15 +1247,8 @@ export class IsobmffMuxer extends Muxer {
         trackData.timestampProcessingQueue.length = 0;
         assert(trackData.lastSample);
         assert(trackData.lastTimescaleUnits !== null);
-        if (nextSample !== undefined && trackData.lastSample.timescaleUnitsToNextSample === 0) {
-            assert(nextSample.type === 'key');
-            // Given the next sample, we can make a guess about the duration of the last sample. This avoids having
-            // the last sample's duration in each fragment be "0" for fragmented files. The guess we make here is
-            // actually correct most of the time, since typically, no delta frame with a lower timestamp follows the key
-            // frame (although it can happen).
-            const timescaleUnits = intoTimescale(nextSample.timestamp, trackData.timescale, false);
-            const delta = Math.round(timescaleUnits - trackData.lastTimescaleUnits);
-            trackData.lastSample.timescaleUnitsToNextSample = delta;
+        if (nextSample) {
+            trackData.lastSample.timescaleUnitsToNextSample = this.getLastDecodeDuration(trackData, nextSample, lastDecodeStep);
         }
     }
     private async registerSample(trackData: IsobmffTrackData, sample: Sample) {

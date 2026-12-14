@@ -46,7 +46,7 @@ function words(...values: number[]) {
  * @param data - Payload bytes following the box header.
  * @returns The complete box with its 8-byte header.
  */
-function box(name: string, data: Uint8Array) {
+export function box(name: string, data: Uint8Array) {
   return join([words(8 + data.length), new TextEncoder().encode(name), data])
 }
 

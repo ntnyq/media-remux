@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { type TrackType } from '../output';
 import { InvalidAacDescriptionError, parseAacAudioSpecificConfig } from '../../shared/aac-misc';
 import { type AacCodecInfo, type AudioCodec, DTS_FOURCCS, type DtsFourCc, extractAudioCodecString, extractColorSpace, extractVideoCodecString, type MediaCodec, OPUS_SAMPLE_RATE, parsePcmCodec, PCM_AUDIO_CODECS, type PcmAudioCodec, PRORES_FOURCCS, type ProresFourCc, type VideoCodec } from '../codec';
@@ -60,8 +60,8 @@ type InternalTrack = {
     }[];
     /** The segment durations of all edit list entries leading up to the main one (from which the offset is taken.) */
     editListPreviousSegmentDurations: number;
-    /** The media time offset of the main edit list entry (with media time !== -1) */
-    editListOffset: number;
+    /** Subtracted from media timestamps to get presentation timestamps, in the track timescale */
+    timestampOffset: number;
     /**
      * Original media edit: mediaTime uses track units, segmentDuration uses movie units.
      * Zero duration is open-ended.
@@ -248,6 +248,7 @@ export class IsobmffDemuxer extends Demuxer {
     movieMatrix = IDENTITY_MATRIX;
     isQuickTime = false;
     metadataTags: MetadataTags = {};
+    private primingTag: string | undefined;
     currentMetadataKeys: Map<number, string> | null = null;
     isFragmented = false;
     fragmentTrackDefaults = new Map<number, FragmentTrackDefaults>();
@@ -390,13 +391,20 @@ export class IsobmffDemuxer extends Demuxer {
                     if (this.movieTimescale === -1) {
                         throw new InvalidIsobmffInputError('Invalid moov box: missing mvhd box.');
                     }
+                    const iTunSmpb = this.primingTag ?? this.metadataTags.raw?.['iTunSMPB'];
+                    const delay = typeof iTunSmpb === 'string' ? iTunSmpb.trim().split(/\s+/, 2)[1] : undefined;
+                    const priming = delay && /^[0-9a-f]{1,8}$/i.test(delay) ? Number.parseInt(delay, 16) : 0;
                     for (const track of this.tracks) {
                         // Header boxes can appear after the tracks that depend on them.
                         track.matrix = multiplyMatrices(track.matrix, this.movieMatrix);
-                        // Modify the edit list offset based on the previous segment durations. They are in different
-                        // timescales, so we first convert to seconds and then into the track timescale.
+                        // iTunes stores the encoder delay in samples. A nonzero media edit takes precedence.
+                        if (priming > 0 && track.info?.type === 'audio' && track.info.codec === 'aac'
+                            && track.info.sampleRate > 0 && track.timestampOffset === 0) {
+                            track.timestampOffset = Math.round(priming / track.info.sampleRate * track.timescale);
+                        }
+                        // Leading empty edits are in movie units, unlike the timestamp offset.
                         const previousSegmentDurationsInSeconds = track.editListPreviousSegmentDurations / this.movieTimescale;
-                        track.editListOffset -= Math.round(previousSegmentDurationsInSeconds * track.timescale);
+                        track.timestampOffset -= Math.round(previousSegmentDurationsInSeconds * track.timescale);
                     }
                     lookForMfraBox = this.isFragmented
                         && this.reader.fileSize !== null
@@ -417,7 +425,10 @@ export class IsobmffDemuxer extends Demuxer {
                     break;
                 }
             }
-            if (!foundMovieBoxes && this.input._initInput) {
+            if (!foundMovieBoxes) {
+                if (!this.input._initInput) {
+                    throw new InvalidIsobmffInputError('No "moov" box found; the file is invalid or incomplete.');
+                }
                 // A segment file is allowed to hold zero fragments, in which case there's no moof box to key off of.
                 // It's still a perfectly valid segment, so let's take the tracks from the init input.
                 await this.copyMetadataFromInitInput(this.input._initInput);
@@ -486,7 +497,7 @@ export class IsobmffDemuxer extends Demuxer {
                 fragmentPositionCache: [],
                 fragmentDecodeCache: new Map(),
                 editListPreviousSegmentDurations: foreignTrack.editListPreviousSegmentDurations,
-                editListOffset: foreignTrack.editListOffset,
+                timestampOffset: foreignTrack.timestampOffset,
                 editListMediaEdit: foreignTrack.editListMediaEdit,
                 trackValidationError: foreignTrack.trackValidationError,
                 encryptionInfo: foreignTrack.encryptionInfo,
@@ -792,6 +803,53 @@ export class IsobmffDemuxer extends Demuxer {
             slice.filePos = startPos + boxInfo.totalSize;
         }
     }
+    /** Freeform metadata uses a name and a data atom, in either order. */
+    private readFreeformTag(slice: FileSlice) {
+        let name: string | null = null;
+        let data: ReturnType<typeof readDataBox> = null;
+        for (const { boxInfo, slice: child } of this.iterateContiguousBoxes(slice)) {
+            if (boxInfo.contentSize > child.remainingLength)
+                return null;
+            if (boxInfo.name === 'name' && name === null) {
+                if (boxInfo.contentSize < 4)
+                    return null;
+                child.skip(4); // Version + flags
+                name = textDecoder.decode(readBytes(child, boxInfo.contentSize - 4));
+            }
+            else if (boxInfo.name === 'data' && data === null) {
+                child.skip(-boxInfo.headerSize);
+                data = readDataBox(child);
+            }
+        }
+        return name === null ? null : { name, data };
+    }
+    /** Follow only the movie-level path to iTunSMPB, skipping artwork and other descriptive payloads. */
+    private async readPrimingTag(parent: 'udta' | 'meta' | 'ilst', start: number, end: number): Promise<void> {
+        if (parent === 'meta' && end - start >= 4) {
+            // QuickTime omits the version and flags.
+            if (readU32Be(await this.readMovieSlice(start, end, 4)) === 0)
+                start += 4;
+        }
+        while (this.primingTag === undefined && end - start >= MIN_BOX_HEADER_SIZE) {
+            const header = await this.readMovieSlice(start, end, MAX_BOX_HEADER_SIZE);
+            const box = readBoxHeader(header);
+            if (!box || box.totalSize > end - start)
+                return; // Malformed optional metadata does not invalidate the media.
+            start += box.totalSize;
+            if (parent === 'udta' && box.name === 'meta') {
+                await this.readPrimingTag('meta', header.filePos, start);
+            }
+            else if (parent === 'meta' && box.name === 'ilst') {
+                await this.readPrimingTag('ilst', header.filePos, start);
+            }
+            else if (parent === 'ilst' && box.name === '----' && box.contentSize > 0 && box.contentSize <= 4096) {
+                // An iTunSMPB tag is a short string. Never buffer arbitrary-sized freeform data during remux.
+                const tag = this.readFreeformTag(await this.readMovieSlice(header.filePos, start));
+                if (tag?.name === 'iTunSMPB' && typeof tag.data === 'string')
+                    this.primingTag = tag.data;
+            }
+        }
+    }
     async traverseBox(slice: FileSlice, fromFile = false): Promise<boolean> {
         const containerSlice = slice;
         const startPos = slice.filePos;
@@ -813,6 +871,9 @@ export class IsobmffDemuxer extends Demuxer {
         const inputOptions = this.input._formatOptions.isobmff;
         if ((inputOptions?._suppressMetadataTags && METADATA_TAG_BOXES.has(boxInfo.name))
             || (inputOptions?._suppressPsshParsing && boxInfo.name === 'pssh')) {
+            if (fromFile && !this.currentTrack && !this.currentFragment && (boxInfo.name === 'udta' || boxInfo.name === 'meta')) {
+                await this.readPrimingTag(boxInfo.name, contentStartPos, boxEndPos);
+            }
             containerSlice.filePos = boxEndPos;
             return true;
         }
@@ -947,7 +1008,7 @@ export class IsobmffDemuxer extends Demuxer {
                         fragmentPositionCache: [],
                         fragmentDecodeCache: new Map(),
                         editListPreviousSegmentDurations: 0,
-                        editListOffset: 0,
+                        timestampOffset: 0,
                         editListMediaEdit: null,
                         trackValidationError: null,
                         encryptionInfo: null,
@@ -1055,7 +1116,7 @@ export class IsobmffDemuxer extends Demuxer {
                             track.trackValidationError ??= new UnsupportedIsobmffInputError('Unsupported MP4 edit list entry: media rate must be 1.');
                         }
                         track.editListPreviousSegmentDurations = previousSegmentDurations;
-                        track.editListOffset = mediaTime;
+                        track.timestampOffset = mediaTime;
                         track.editListMediaEdit = { mediaTime, segmentDuration };
                         relevantEntryFound = true;
                     }
@@ -2433,7 +2494,17 @@ export class IsobmffDemuxer extends Demuxer {
                             // An entry exists for this number
                             metadataKey = this.currentMetadataKeys.get(nameAsNumber)!;
                         }
-                        const data = readDataBox(slice);
+                        let data: ReturnType<typeof readDataBox>;
+                        if (metadataKey === '----') {
+                            const tag = this.readFreeformTag(slice.slice(slice.filePos, boxInfo.contentSize));
+                            if (!tag)
+                                continue;
+                            metadataKey = tag.name;
+                            data = tag.data;
+                        }
+                        else {
+                            data = readDataBox(slice);
+                        }
                         this.metadataTags.raw ??= {};
                         this.metadataTags.raw[metadataKey] ??= data;
                         switch (metadataKey) {
@@ -2719,7 +2790,7 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
         // Do a little rounding to catch cases where the result is very close to an integer. If it is, it's likely
         // that the number was originally an integer divided by the timescale. For stability, it's best
         // to return the integer in this case.
-        return roundIfAlmostInteger(timestamp * this.internalTrack.timescale) + this.internalTrack.editListOffset;
+        return roundIfAlmostInteger(timestamp * this.internalTrack.timescale) + this.internalTrack.timestampOffset;
     }
     async getPacket(timestamp: number, options: PacketRetrievalOptions) {
         const timestampInTimescale = this.mapTimestampIntoTimescale(timestamp);
@@ -2948,12 +3019,12 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
                 }
             }
         }
-        const timestamp = (sampleInfo.presentationTimestamp - this.internalTrack.editListOffset)
+        const timestamp = (sampleInfo.presentationTimestamp - this.internalTrack.timestampOffset)
             / this.internalTrack.timescale;
         // A trun stores one duration per sample. For a clipped sample, use its edited
         // duration and let composition offsets retain subsequent presentation times.
         const decodeDuration = duration === sampleInfo.duration ? sampleInfo.decodeDuration : duration;
-        const decodeTimestamp = (sampleInfo.decodeTimestamp - this.internalTrack.editListOffset)
+        const decodeTimestamp = (sampleInfo.decodeTimestamp - this.internalTrack.timestampOffset)
             / this.internalTrack.timescale;
         const packet = new EncodedPacket(data, sampleInfo.isKeyFrame ? 'key' : 'delta', timestamp, duration / this.internalTrack.timescale, sampleIndex, sampleInfo.sampleSize,
             { decodeDuration: decodeDuration / this.internalTrack.timescale, decodeTimestamp });
@@ -2993,10 +3064,10 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
                 }
             }
         }
-        const timestamp = (fragmentSample.presentationTimestamp - this.internalTrack.editListOffset)
+        const timestamp = (fragmentSample.presentationTimestamp - this.internalTrack.timestampOffset)
             / this.internalTrack.timescale;
         const decodeDuration = duration === fragmentSample.duration ? fragmentSample.decodeDuration : duration;
-        const decodeTimestamp = (fragmentSample.decodeTimestamp - this.internalTrack.editListOffset)
+        const decodeTimestamp = (fragmentSample.decodeTimestamp - this.internalTrack.timestampOffset)
             / this.internalTrack.timescale;
         const packet = new EncodedPacket(data, fragmentSample.isKeyFrame ? 'key' : 'delta', timestamp, duration / this.internalTrack.timescale, fragment.moofOffset + sampleIndex, fragmentSample.byteSize,
             { decodeDuration: decodeDuration / this.internalTrack.timescale, decodeTimestamp });
@@ -3256,8 +3327,11 @@ class IsobmffAudioTrackBacking extends IsobmffTrackBacking implements InputAudio
     }
     getMediaEditStart() {
         const track = this.internalTrack;
-        const edit = track.editListMediaEdit;
-        return edit ? (edit.mediaTime - track.editListOffset) / track.timescale : undefined;
+        if (!track.editListMediaEdit && track.timestampOffset === 0)
+            return undefined;
+        // Priming can shift packet timestamps even without a media edit. Only empty edits delay playback.
+        return Math.round(track.editListPreviousSegmentDurations / track.demuxer.movieTimescale * track.timescale)
+            / track.timescale;
     }
     override getCodec(): AudioCodec | null {
         this.assertSupportedTrack();

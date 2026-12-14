@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { Demuxer, type DurationMetadataRequestOptions } from './demuxer';
 import { InputFormat, type InputFormatOptions, validateInputFormatOptions } from './input-format';
 import { InputAudioTrack, type InputAudioTrackBacking, InputTrack, type InputTrackBacking, InputVideoTrack, type InputVideoTrackBacking, type InputTrackQuery, mergeInputTrackQueries, queryInputTracks, toValidatedInputTrackQuery, prefer, desc } from './input-track';

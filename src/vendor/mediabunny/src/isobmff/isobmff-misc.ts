@@ -5,7 +5,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-// Subset based on patched Mediabunny 1.66.2; see THIRD_PARTY_NOTICES.md at the package root.
+// Subset based on patched Mediabunny 1.66.7; see THIRD_PARTY_NOTICES.md at the package root.
 import { bytesToHexString, COLOR_PRIMARIES_MAP, MATRIX_COEFFICIENTS_MAP, toDataView, TRANSFER_CHARACTERISTICS_MAP, uint8ArraysAreEqual } from '../misc';
 /** Numeric color identifiers from an nclx or nclc box, including values outside WebCodecs. */
 export type IsobmffColorInformation = Readonly<{
