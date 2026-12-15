@@ -278,7 +278,10 @@ async function fragmentedEditedMedia(
   expect(mfra).toBeGreaterThan(0)
   bytes.write('free', mfra, 'ascii')
 
-  return { input: new Blob([bytes]), original: target.blob() }
+  return {
+    input: new Blob([bytes]),
+    original: target.blob(),
+  }
 }
 
 test.each(['progressive', 'fragmented'] as const)(
@@ -724,8 +727,16 @@ test.each([0, 1] as const)(
     const output = await packets(target.blob(), 'video')
 
     expect(
-      output.map(({ data, timestamp }) => ({ data, timestamp })),
-    ).toStrictEqual(source.map(({ data, timestamp }) => ({ data, timestamp })))
+      output.map(({ data, timestamp }) => ({
+        data,
+        timestamp,
+      })),
+    ).toStrictEqual(
+      source.map(({ data, timestamp }) => ({
+        data,
+        timestamp,
+      })),
+    )
     expect(result.duration).toBeCloseTo(end, 4)
     expect(output.at(-1)!.timestamp + output.at(-1)!.duration).toBeCloseTo(
       end,
@@ -751,8 +762,16 @@ test('keeps decode order when the edited final video frame is decoded early', as
   const output = await packets(target.blob(), 'video')
 
   expect(
-    output.map(({ data, timestamp }) => ({ data, timestamp })),
-  ).toStrictEqual(source.map(({ data, timestamp }) => ({ data, timestamp })))
+    output.map(({ data, timestamp }) => ({
+      data,
+      timestamp,
+    })),
+  ).toStrictEqual(
+    source.map(({ data, timestamp }) => ({
+      data,
+      timestamp,
+    })),
+  )
   const lastPresented = output.toSorted(
     (left, right) => right.timestamp - left.timestamp,
   )[0]!

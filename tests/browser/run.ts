@@ -1,29 +1,48 @@
-/* oxlint-disable no-await-in-loop -- Browser scenarios intentionally run in isolation and exercise ordered I/O. */
 import {
   isRemuxError,
   MEDIA_JOB_OPERATION,
   REMUX_TRACK_SELECTION,
   runMediaJob,
-} from '../../dist/index.js'
+  type MediaJob,
+  type MediaJobOptions,
+  type RemuxErrorCode,
+  type RemuxInput,
+  type RemuxProgress,
+} from 'media-remux'
 
-const output = document.querySelector('#result')
-const checks = []
+type BrowserOptions = Required<
+  Pick<MediaJobOptions, 'createWorker' | 'directory'>
+>
 
-function assert(condition, message) {
+interface BrowserCheck {
+  name: string
+  supported: boolean
+  run: (options: BrowserOptions) => Promise<Record<string, unknown>>
+}
+
+interface PlaybackOptions {
+  label: string
+  playToEnd?: boolean
+  waitForInitialFrame?: boolean
+  timeoutMs?: number
+  onFrame?: (time: number, metadata: VideoFrameCallbackMetadata) => void
+}
+
+function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(message)
   }
 }
 
-async function fixture(name) {
-  const response = await fetch(`../fixtures/${name}`)
+async function fixture(name: string) {
+  const response = await fetch(`/tests/fixtures/${name}`)
 
-  assert(response.ok, 'Cannot load fixture')
+  assert(response.ok, `Cannot load fixture ${name}`)
 
   return response.blob()
 }
 
-async function listNames(directory) {
+async function listNames(directory: FileSystemDirectoryHandle) {
   const names = []
 
   for await (const name of directory.keys()) {
@@ -34,14 +53,14 @@ async function listNames(directory) {
 }
 
 async function playbackTiming(
-  file,
+  file: Blob,
   {
     label,
     playToEnd = false,
     onFrame,
     waitForInitialFrame = true,
     timeoutMs = 10_000,
-  },
+  }: PlaybackOptions,
 ) {
   const video = document.createElement('video')
 
@@ -50,11 +69,11 @@ async function playbackTiming(
   document.body.append(video)
   const url = URL.createObjectURL(file)
   let timer
-  let callback
+  let callback: number | undefined
 
   try {
-    const { promise: frame, resolve } = Promise.withResolvers()
-    const { promise: failed, reject } = Promise.withResolvers()
+    const { promise: frame, resolve } = Promise.withResolvers<number>()
+    const { promise: failed, reject } = Promise.withResolvers<never>()
     const ended = playToEnd
       ? new Promise(done =>
           video.addEventListener('ended', done, { once: true }),
@@ -71,7 +90,7 @@ async function playbackTiming(
       timeoutMs,
     )
 
-    function observeFrame(_, metadata) {
+    function observeFrame(_: number, metadata: VideoFrameCallbackMetadata) {
       resolve(metadata.mediaTime)
 
       if (onFrame) {
@@ -99,13 +118,24 @@ async function playbackTiming(
     ])
 
     if (playToEnd && 'webkitAudioDecodedByteCount' in video) {
-      assert(video.webkitAudioDecodedByteCount > 0, 'No audio was decoded')
+      assert(
+        typeof video.webkitAudioDecodedByteCount === 'number' &&
+          video.webkitAudioDecodedByteCount > 0,
+        'No audio was decoded',
+      )
     }
 
-    return { firstFrame, duration: video.duration }
+    return {
+      firstFrame,
+      duration: video.duration,
+    }
   } finally {
     clearTimeout(timer)
-    video.cancelVideoFrameCallback(callback)
+
+    if (callback !== undefined) {
+      video.cancelVideoFrameCallback(callback)
+    }
+
     video.pause()
     video.removeAttribute('src')
     video.load()
@@ -114,7 +144,11 @@ async function playbackTiming(
   }
 }
 
-async function verifyAv1Splice(video, audio, options) {
+async function verifyAv1Splice(
+  video: Blob,
+  audio: Blob,
+  options: MediaJobOptions,
+) {
   const clip = await runMediaJob(
     { operation: MEDIA_JOB_OPERATION.combine, video, audio },
     options,
@@ -156,7 +190,12 @@ async function verifyAv1Splice(video, audio, options) {
         Math.abs(actual.duration - joined.duration) < 0.001,
         'AV1 browser duration lost the presentation tail',
       )
-      checks.push({ playback: 'av1-splice-gap', resumedAt, ...actual })
+
+      return {
+        playback: 'av1-splice-gap',
+        resumedAt,
+        ...actual,
+      }
     } finally {
       await joined.dispose()
     }
@@ -165,9 +204,28 @@ async function verifyAv1Splice(video, audio, options) {
   }
 }
 
-async function verifyEditedAudio(context, options, normalizeAudio) {
+function estimateFrequency(samples: Float32Array, sampleRate: number) {
+  let crossings = 0
+  let previous: number | undefined
+
+  for (const sample of samples) {
+    if (previous !== undefined && previous <= 0 && sample > 0) {
+      crossings++
+    }
+
+    previous = sample
+  }
+
+  return (crossings * sampleRate) / samples.length
+}
+
+async function verifyEditedAudio(
+  context: AudioContext,
+  options: MediaJobOptions,
+  normalizeAudio: boolean,
+) {
   const input = await fixture('audio-edited-head.m4a')
-  const job = normalizeAudio
+  const job: MediaJob = normalizeAudio
     ? {
         operation: MEDIA_JOB_OPERATION.concat,
         inputs: [input, input],
@@ -195,15 +253,7 @@ async function verifyEditedAudio(context, options, normalizeAudio) {
         Math.round(start * decoded.sampleRate),
         Math.round((start + 0.03) * decoded.sampleRate),
       )
-      let crossings = 0
-
-      for (let index = 1; index < window.length; index++) {
-        if (window[index - 1] <= 0 && window[index] > 0) {
-          crossings++
-        }
-      }
-
-      const frequency = (crossings * decoded.sampleRate) / window.length
+      const frequency = estimateFrequency(window, decoded.sampleRate)
 
       assert(
         Math.abs(frequency - 990) < 70,
@@ -211,35 +261,21 @@ async function verifyEditedAudio(context, options, normalizeAudio) {
       )
     }
 
-    checks.push({
+    return {
       playback: normalizeAudio
         ? 'edited-audio-normalized'
         : 'edited-audio-copy',
       duration: decoded.duration,
-    })
+    }
   } finally {
     await result.dispose()
   }
 }
 
-async function verifyNormalizedAudio(context, video, options) {
-  const encoderConfig = {
-    codec: 'mp4a.40.2',
-    sampleRate: 48_000,
-    numberOfChannels: 2,
-    bitrate: 160_000,
-  }
-
-  if (
-    !context ||
-    typeof AudioEncoder === 'undefined' ||
-    !(await AudioEncoder.isConfigSupported(encoderConfig)).supported
-  ) {
-    return
-  }
-
-  await verifyEditedAudio(context, options, true)
-
+async function verifyMkvPreroll(
+  context: AudioContext,
+  options: MediaJobOptions,
+) {
   const preroll = await fixture('aac-preroll.mkv')
   const joined = await runMediaJob(
     {
@@ -260,14 +296,21 @@ async function verifyNormalizedAudio(context, video, options) {
         Math.abs(decoded.duration - 4.096) < 0.0001,
       'Normalized MKV playback included AAC preroll',
     )
-    checks.push({
+
+    return {
       playback: 'mkv-preroll-normalized',
       duration: decoded.duration,
-    })
+    }
   } finally {
     await joined.dispose()
   }
+}
 
+async function verifyOffsetAudio(
+  context: AudioContext,
+  options: MediaJobOptions,
+  video: Blob,
+) {
   const offsetAudio = await runMediaJob(
     {
       operation: MEDIA_JOB_OPERATION.combine,
@@ -284,7 +327,7 @@ async function verifyNormalizedAudio(context, video, options) {
       await offsetAudio.file.arrayBuffer(),
     )
     const pcm = decoded.getChannelData(0)
-    const peak = (start, end) =>
+    const peak = (start: number, end: number) =>
       pcm
         .subarray(
           Math.round(start * decoded.sampleRate),
@@ -297,11 +340,20 @@ async function verifyNormalizedAudio(context, video, options) {
       peak(0.28, 0.32) > 0.03,
       'Audio was silent after the specified offset',
     )
-    checks.push({ playback: 'offset-normalized-audio' })
+
+    return {
+      playback: 'offset-normalized-audio',
+    }
   } finally {
     await offsetAudio.dispose()
   }
+}
 
+async function verifyMixedAudio(
+  context: AudioContext,
+  options: MediaJobOptions,
+  video: Blob,
+) {
   const [aac48, aac44] = await Promise.all([
     fixture('progressive.mp4'),
     fixture('progressive-two-audio.mp4'),
@@ -315,7 +367,7 @@ async function verifyNormalizedAudio(context, video, options) {
     },
     options,
   )
-  const expected = [
+  const expected: [number, number][] = [
     [1, 0],
     [3, 440],
     [5, 0],
@@ -346,15 +398,7 @@ async function verifyNormalizedAudio(context, video, options) {
 
       assert(samples.length === 2048, `Missing audio at ${timestamp} seconds`)
 
-      let crossings = 0
-
-      for (let index = 1; index < samples.length; index++) {
-        if (samples[index - 1] <= 0 && samples[index] > 0) {
-          crossings++
-        }
-      }
-
-      const pitch = (crossings * decoded.sampleRate) / samples.length
+      const pitch = estimateFrequency(samples, decoded.sampleRate)
       const rms = Math.sqrt(
         samples.reduce((sum, sample) => sum + sample * sample, 0) /
           samples.length,
@@ -369,28 +413,20 @@ async function verifyNormalizedAudio(context, video, options) {
       observed.push({ timestamp, rms, frequency: pitch })
     }
 
-    checks.push({
+    return {
       playback: 'normalized-mixed-audio',
       duration,
       observed,
-    })
+    }
   } finally {
     await result.dispose()
   }
+}
 
-  if (
-    typeof AudioDecoder === 'undefined' ||
-    !(
-      await AudioDecoder.isConfigSupported({
-        codec: 'mp3',
-        sampleRate: 44_100,
-        numberOfChannels: 1,
-      })
-    ).supported
-  ) {
-    return
-  }
-
+async function verifyMp3Preroll(
+  context: AudioContext,
+  options: MediaJobOptions,
+) {
   const mp3 = await runMediaJob(
     {
       operation: MEDIA_JOB_OPERATION.remux,
@@ -403,7 +439,7 @@ async function verifyNormalizedAudio(context, video, options) {
   try {
     const decoded = await context.decodeAudioData(await mp3.file.arrayBuffer())
     const pcm = decoded.getChannelData(0)
-    const rms = (start, end) => {
+    const rms = (start: number, end: number) => {
       const range = pcm.subarray(
         Math.round(start * decoded.sampleRate),
         Math.round(end * decoded.sampleRate),
@@ -418,39 +454,64 @@ async function verifyNormalizedAudio(context, video, options) {
 
     assert(before < 0.005, 'MP3 preroll leaked into the retained timeline')
     assert(firstFrame > 0.04, 'First retained MP3 frame decoded as silence')
-    checks.push({ playback: 'normalized-mp3-preroll', before, firstFrame })
+
+    return {
+      playback: 'normalized-mp3-preroll',
+      before,
+      firstFrame,
+    }
   } finally {
     await mp3.dispose()
   }
 }
 
-async function run(audioContext) {
+export async function runBrowserCheck(check: BrowserCheck) {
   const root = await navigator.storage.getDirectory()
   const directoryName = `media-remux-browser-test-${crypto.randomUUID()}`
   const directory = await root.getDirectoryHandle(directoryName, {
     create: true,
   })
   const createWorker = () =>
-    new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
+    new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
   try {
-    const video = await fixture('video.mp4')
-    const audio = await fixture('audio.m4a')
-    const flv = await fixture('progressive.flv')
-    const ac3 = await fixture('progressive-ac3.mp4')
-    const jobs = [
+    return await check.run({ createWorker, directory })
+  } finally {
+    await root.removeEntry(directoryName, { recursive: true })
+  }
+}
+
+export async function browserChecks() {
+  const checks: BrowserCheck[] = []
+
+  function add(name: string, run: BrowserCheck['run'], supported = true) {
+    checks.push({ name, run, supported })
+  }
+
+  const video = await fixture('video.mp4')
+  const audio = await fixture('audio.m4a')
+  const flv = await fixture('progressive.flv')
+  const ac3 = await fixture('progressive-ac3.mp4')
+  const jobs: [string, MediaJob][] = [
+    [
+      'combine video and audio',
       { operation: MEDIA_JOB_OPERATION.combine, video, audio },
-      { operation: MEDIA_JOB_OPERATION.remux, input: audio },
-      { operation: MEDIA_JOB_OPERATION.remux, input: ac3 },
+    ],
+    ['remux AAC', { operation: MEDIA_JOB_OPERATION.remux, input: audio }],
+    ['remux AC-3', { operation: MEDIA_JOB_OPERATION.remux, input: ac3 }],
+    [
+      'concatenate FLV',
       {
         operation: MEDIA_JOB_OPERATION.concat,
         inputs: [flv, flv],
         tracks: REMUX_TRACK_SELECTION.videoWithOptionalAudio,
       },
-    ]
+    ],
+  ]
 
-    for (const job of jobs) {
-      const progress = []
+  for (const [name, job] of jobs) {
+    add(`OPFS: ${name}`, async ({ createWorker, directory }) => {
+      const progress: RemuxProgress[] = []
       const result = await runMediaJob(job, {
         createWorker,
         directory,
@@ -464,7 +525,7 @@ async function run(audioContext) {
       )
       const names = await listNames(directory)
 
-      assert(names.length === 1, 'Unexpected job directory count')
+      assert(names.length === 1 && names[0], 'Unexpected job directory count')
       const temporary = await directory.getDirectoryHandle(names[0])
 
       assert(
@@ -485,151 +546,156 @@ async function run(audioContext) {
         (await listNames(directory)).length === 0,
         'dispose left files behind',
       )
-      checks.push({
+
+      return {
         operation: job.operation,
         size: result.file.size,
         duration: result.duration,
-      })
-    }
+      }
+    })
+  }
 
-    const vfr = await fixture('vfr-bframes.mp4')
-    const vfrFlv = await fixture('vfr-bframes.flv')
-    const mpegTs = await fixture('continuous-av.mpegts')
-    const segmentStart = 5076
-    const tsPacketSize = 188
-    const tsBytes = new Uint8Array(await mpegTs.arrayBuffer())
+  const vfr = await fixture('vfr-bframes.mp4')
+  const vfrFlv = await fixture('vfr-bframes.flv')
+  const mpegTs = await fixture('continuous-av.mpegts')
+  const segmentStart = 5076
+  const tsPacketSize = 188
+  const tsBytes = new Uint8Array(await mpegTs.arrayBuffer())
 
-    for (
-      let offset = segmentStart + 3;
-      offset < tsBytes.length;
-      offset += tsPacketSize
-    ) {
-      tsBytes[offset] = (tsBytes[offset] & 0xf0) | ((tsBytes[offset] + 1) & 15)
-    }
+  for (
+    let offset = segmentStart + 3;
+    offset < tsBytes.length;
+    offset += tsPacketSize
+  ) {
+    const header = tsBytes[offset]!
 
-    const segmentedTs = {
-      blob: new Blob([tsBytes]),
-      segmentOffsets: [0, segmentStart],
-      allowContinuityCounterReset: true,
-    }
-    const tsVideoStart = (15000 - 12910) / 90000
-    const fragmentedAudio = await fixture('subtitle-first.mp4')
-    const playbackCases = [
-      ['cfr-av', { operation: MEDIA_JOB_OPERATION.combine, video, audio }, 0],
-      [
-        'vfr-av',
-        { operation: MEDIA_JOB_OPERATION.combine, video: vfr, audio },
-        0.4,
-      ],
-      [
-        'vfr-flv-av',
-        { operation: MEDIA_JOB_OPERATION.combine, video: vfrFlv, audio },
-        0.4,
-      ],
-      ['vfr-remux', { operation: MEDIA_JOB_OPERATION.remux, input: vfr }, 0],
-      [
-        'leading-delta-av-remux',
-        {
-          operation: MEDIA_JOB_OPERATION.remux,
-          input: await fixture('leading-delta-av.mp4'),
-        },
-        0,
-        true,
-      ],
-      [
-        'mp3-flv-remux',
-        {
-          operation: MEDIA_JOB_OPERATION.remux,
-          input: await fixture('progressive-mp3.flv'),
-        },
-        0,
-        true,
-      ],
-      [
-        'mkv-remux',
-        {
-          operation: MEDIA_JOB_OPERATION.remux,
-          input: await fixture('progressive.mkv'),
-        },
-        0,
-        true,
-      ],
-      [
-        'mpeg-ts-remux',
-        {
-          operation: MEDIA_JOB_OPERATION.remux,
-          input: mpegTs,
-        },
-        tsVideoStart,
-        true,
-      ],
-      [
-        'segmented-mpeg-ts-remux',
-        { operation: MEDIA_JOB_OPERATION.remux, input: segmentedTs },
-        tsVideoStart,
-        true,
-      ],
-      [
-        'segmented-mpeg-ts-combine',
-        {
-          operation: MEDIA_JOB_OPERATION.combine,
-          video: segmentedTs,
-          audio: segmentedTs,
-        },
-        tsVideoStart,
-        true,
-      ],
-      [
-        'mixed-container-combine',
-        {
-          operation: MEDIA_JOB_OPERATION.combine,
-          video: segmentedTs,
-          audio: fragmentedAudio,
-        },
-        1 / 6,
-      ],
-      [
-        'aligned-mixed-container-combine',
-        {
-          operation: MEDIA_JOB_OPERATION.combine,
-          video: segmentedTs,
-          audio: fragmentedAudio,
-          timeline: 'align-starts',
-        },
-        0,
-      ],
-      [
-        'vfr-mp4-flv',
-        { operation: MEDIA_JOB_OPERATION.concat, inputs: [vfr, vfrFlv] },
-        0,
-      ],
-      [
-        'vfr-flv-mp4',
-        { operation: MEDIA_JOB_OPERATION.concat, inputs: [vfrFlv, vfr] },
-        0,
-      ],
-    ]
+    tsBytes[offset] = (header & 0xf0) | ((header + 1) & 15)
+  }
 
-    const av1 = document
-      .createElement('video')
-      .canPlayType('video/mp4; codecs="av01.0.00M.10"')
-      ? await fixture('av1-main10.mp4')
-      : null
+  const segmentedTs = {
+    blob: new Blob([tsBytes]),
+    segmentOffsets: [0, segmentStart],
+    allowContinuityCounterReset: true,
+  }
+  const tsVideoStart = (15000 - 12910) / 90000
+  const fragmentedAudio = await fixture('subtitle-first.mp4')
+  const playbackCases: [string, MediaJob, number, boolean?][] = [
+    ['cfr-av', { operation: MEDIA_JOB_OPERATION.combine, video, audio }, 0],
+    [
+      'vfr-av',
+      { operation: MEDIA_JOB_OPERATION.combine, video: vfr, audio },
+      0.4,
+    ],
+    [
+      'vfr-flv-av',
+      { operation: MEDIA_JOB_OPERATION.combine, video: vfrFlv, audio },
+      0.4,
+    ],
+    ['vfr-remux', { operation: MEDIA_JOB_OPERATION.remux, input: vfr }, 0],
+    [
+      'leading-delta-av-remux',
+      {
+        operation: MEDIA_JOB_OPERATION.remux,
+        input: await fixture('leading-delta-av.mp4'),
+      },
+      0,
+      true,
+    ],
+    [
+      'mp3-flv-remux',
+      {
+        operation: MEDIA_JOB_OPERATION.remux,
+        input: await fixture('progressive-mp3.flv'),
+      },
+      0,
+      true,
+    ],
+    [
+      'mkv-remux',
+      {
+        operation: MEDIA_JOB_OPERATION.remux,
+        input: await fixture('progressive.mkv'),
+      },
+      0,
+      true,
+    ],
+    [
+      'mpeg-ts-remux',
+      {
+        operation: MEDIA_JOB_OPERATION.remux,
+        input: mpegTs,
+      },
+      tsVideoStart,
+      true,
+    ],
+    [
+      'segmented-mpeg-ts-remux',
+      { operation: MEDIA_JOB_OPERATION.remux, input: segmentedTs },
+      tsVideoStart,
+      true,
+    ],
+    [
+      'segmented-mpeg-ts-combine',
+      {
+        operation: MEDIA_JOB_OPERATION.combine,
+        video: segmentedTs,
+        audio: segmentedTs,
+      },
+      tsVideoStart,
+      true,
+    ],
+    [
+      'mixed-container-combine',
+      {
+        operation: MEDIA_JOB_OPERATION.combine,
+        video: segmentedTs,
+        audio: fragmentedAudio,
+      },
+      1 / 6,
+    ],
+    [
+      'aligned-mixed-container-combine',
+      {
+        operation: MEDIA_JOB_OPERATION.combine,
+        video: segmentedTs,
+        audio: fragmentedAudio,
+        timeline: 'align-starts',
+      },
+      0,
+    ],
+    [
+      'vfr-mp4-flv',
+      { operation: MEDIA_JOB_OPERATION.concat, inputs: [vfr, vfrFlv] },
+      0,
+    ],
+    [
+      'vfr-flv-mp4',
+      { operation: MEDIA_JOB_OPERATION.concat, inputs: [vfrFlv, vfr] },
+      0,
+    ],
+  ]
 
-    if (av1) {
-      playbackCases.push([
-        'av1-av',
-        {
-          operation: MEDIA_JOB_OPERATION.combine,
-          video: av1,
-          audio,
-        },
-        0,
-      ])
-    }
+  const av1 = document
+    .createElement('video')
+    .canPlayType('video/mp4; codecs="av01.0.00M.10"')
+    ? await fixture('av1-main10.mp4')
+    : null
 
-    for (const [label, job, firstFrame, playToEnd] of playbackCases) {
-      const result = await runMediaJob(job, { createWorker, directory })
+  if (av1) {
+    playbackCases.push([
+      'av1-av',
+      {
+        operation: MEDIA_JOB_OPERATION.combine,
+        video: av1,
+        audio,
+      },
+      0,
+    ])
+  }
+
+  for (const [label, job, firstFrame, playToEnd = false] of playbackCases) {
+    add(label, async options => {
+      const result = await runMediaJob(job, options)
 
       try {
         const actual = await playbackTiming(result.file, {
@@ -647,29 +713,35 @@ async function run(audioContext) {
           Math.abs(actual.duration - result.duration) < 0.001,
           `${label}: browser duration ${actual.duration} differs from job duration ${result.duration}`,
         )
-        checks.push({ playback: label, ...actual })
+
+        return {
+          playback: label,
+          ...actual,
+        }
       } finally {
         await result.dispose()
       }
-    }
+    })
+  }
 
-    const switchedTs = await fixture('rendition-switch.mpegts')
-    const renditionCases = [
-      {
-        label: 'mpeg-ts-rendition-switches',
-        blob: switchedTs,
-        segmentOffsets: [0, 31396, 51888],
-        widths: [96, 48, 96],
-      },
-      {
-        label: 'mpeg-ts-rendition-upshift',
-        blob: switchedTs.slice(31396),
-        segmentOffsets: [0, 51888 - 31396],
-        widths: [48, 96],
-      },
-    ]
+  const switchedTs = await fixture('rendition-switch.mpegts')
+  const renditionCases = [
+    {
+      label: 'mpeg-ts-rendition-switches',
+      blob: switchedTs,
+      segmentOffsets: [0, 31396, 51888],
+      widths: [96, 48, 96],
+    },
+    {
+      label: 'mpeg-ts-rendition-upshift',
+      blob: switchedTs.slice(31396),
+      segmentOffsets: [0, 51888 - 31396],
+      widths: [48, 96],
+    },
+  ]
 
-    for (const { label, blob, segmentOffsets, widths } of renditionCases) {
+  for (const { label, blob, segmentOffsets, widths } of renditionCases) {
+    add(label, async options => {
       const renditionSwitches = segmentOffsets
         .slice(1)
         .map((_, index) => index + 1)
@@ -683,7 +755,7 @@ async function run(audioContext) {
             renditionSwitches,
           },
         },
-        { createWorker, directory },
+        options,
       )
 
       renditionSwitches.length = 0
@@ -691,7 +763,7 @@ async function run(audioContext) {
       const switched = await switching
 
       try {
-        const observedWidths = []
+        const observedWidths: number[] = []
         const actual = await playbackTiming(switched.file, {
           label,
           playToEnd: true,
@@ -706,34 +778,90 @@ async function run(audioContext) {
           observedWidths.join() === widths.join(),
           `Expected AVC frame widths ${widths.join()}, got ${observedWidths.join()}`,
         )
-        checks.push({ playback: label, ...actual })
+
+        return {
+          playback: label,
+          ...actual,
+        }
       } finally {
         await switched.dispose()
       }
-    }
+    })
+  }
 
-    if (av1) {
-      await verifyAv1Splice(av1, audio, { createWorker, directory })
-    }
+  if (av1) {
+    add('av1-splice-gap', options => verifyAv1Splice(av1, audio, options))
+  }
 
-    const audioOptions = {
-      createWorker,
-      directory,
-    }
+  const encoderConfig = {
+    codec: 'mp4a.40.2',
+    sampleRate: 48_000,
+    numberOfChannels: 2,
+    bitrate: 160_000,
+  }
 
-    if (audioContext) {
-      await verifyEditedAudio(audioContext, audioOptions, false)
-    }
+  const hasAudio = typeof AudioContext !== 'undefined'
+  const hasAac =
+    hasAudio &&
+    typeof AudioEncoder !== 'undefined' &&
+    (await AudioEncoder.isConfigSupported(encoderConfig)).supported === true
+  const hasMp3 =
+    hasAac &&
+    typeof AudioDecoder !== 'undefined' &&
+    (
+      await AudioDecoder.isConfigSupported({
+        codec: 'mp3',
+        sampleRate: 44_100,
+        numberOfChannels: 1,
+      })
+    ).supported === true
 
-    await verifyNormalizedAudio(audioContext, video, audioOptions)
+  function addAudio(
+    name: string,
+    supported: boolean,
+    run: (
+      context: AudioContext,
+      options: BrowserOptions,
+    ) => Promise<Record<string, unknown>>,
+  ) {
+    add(
+      name,
+      async options => {
+        const context = new AudioContext()
 
+        try {
+          return await run(context, options)
+        } finally {
+          await context.close()
+        }
+      },
+      supported,
+    )
+  }
+
+  addAudio('edited-audio-copy', hasAudio, (context, options) =>
+    verifyEditedAudio(context, options, false),
+  )
+  addAudio('edited-audio-normalized', hasAac, (context, options) =>
+    verifyEditedAudio(context, options, true),
+  )
+  addAudio('mkv-preroll-normalized', hasAac, verifyMkvPreroll)
+  addAudio('offset-normalized-audio', hasAac, (context, options) =>
+    verifyOffsetAudio(context, options, video),
+  )
+  addAudio('normalized-mixed-audio', hasAac, (context, options) =>
+    verifyMixedAudio(context, options, video),
+  )
+  addAudio('normalized-mp3-preroll', hasMp3, verifyMp3Preroll)
+
+  add('fractional-av-round-trip', async options => {
     const fractionalAv = await fixture('fractional-av.mp4')
     const concatenated = await runMediaJob(
       {
         operation: MEDIA_JOB_OPERATION.concat,
         inputs: Array.from({ length: 16 }, () => fractionalAv),
       },
-      { createWorker, directory },
+      options,
     )
 
     try {
@@ -743,7 +871,7 @@ async function run(audioContext) {
       )
       const repeated = await runMediaJob(
         { operation: MEDIA_JOB_OPERATION.remux, input: concatenated.file },
-        { createWorker, directory },
+        options,
       )
 
       try {
@@ -752,29 +880,32 @@ async function run(audioContext) {
             Math.abs(repeated.duration - concatenated.duration) < 0.001,
           'Fractional A/V changed during repeated remux',
         )
-        checks.push({
+
+        return {
           operation: 'fractional-av-round-trip',
           size: concatenated.file.size,
-        })
+        }
       } finally {
         await repeated.dispose()
       }
     } finally {
       await concatenated.dispose()
     }
+  })
 
-    for (const mutation of [
-      'inputs',
-      'options',
-      'inherited-job',
-      'inherited-options',
-    ]) {
+  for (const mutation of [
+    'inputs',
+    'options',
+    'inherited-job',
+    'inherited-options',
+  ]) {
+    add(`captured job: ${mutation}`, async ({ createWorker, directory }) => {
       const inputs = [audio, audio]
-      const job =
+      const job: MediaJob =
         mutation === 'inherited-job'
           ? Object.create({ operation: MEDIA_JOB_OPERATION.concat, inputs })
           : { operation: MEDIA_JOB_OPERATION.concat, inputs }
-      const options =
+      const options: BrowserOptions =
         mutation === 'inherited-options'
           ? Object.create({ createWorker, directory })
           : { createWorker, directory }
@@ -801,38 +932,46 @@ async function run(audioContext) {
         (await listNames(directory)).length === 0,
         'Captured job left temporary files',
       )
-      checks.push({ capturedJob: mutation, cleanup: 'clean' })
-    }
 
-    const lostTsPacket = 6956
+      return {
+        capturedJob: mutation,
+        cleanup: 'clean',
+      }
+    })
+  }
 
-    for (const [label, input, message, code] of [
-      [
-        'truncated',
-        video.slice(0, video.size - 1),
-        'sample payload',
-        'INVALID_INPUT',
-      ],
-      ['no-video', audio, 'required video track', 'MISSING_REQUIRED_TRACK'],
-      [
-        'cut-mp3',
-        await fixture('leading-delta-mp3.mp4'),
-        'normalizeAudio',
-        'UNSUPPORTED_MEDIA_FEATURE',
-      ],
-      [
-        'segmented-mpeg-ts-packet-loss',
-        {
-          ...segmentedTs,
-          blob: new Blob([
-            tsBytes.subarray(0, lostTsPacket),
-            tsBytes.subarray(lostTsPacket + tsPacketSize),
-          ]),
-        },
-        'continuity counter is out of sequence. (segment 1, PID 257, byte offset 6956)',
-        'INVALID_INPUT',
-      ],
-    ]) {
+  const lostTsPacket = 6956
+
+  const invalidInputs: [string, RemuxInput, string, RemuxErrorCode][] = [
+    [
+      'truncated',
+      video.slice(0, video.size - 1),
+      'sample payload',
+      'INVALID_INPUT',
+    ],
+    ['no-video', audio, 'required video track', 'MISSING_REQUIRED_TRACK'],
+    [
+      'cut-mp3',
+      await fixture('leading-delta-mp3.mp4'),
+      'normalizeAudio',
+      'UNSUPPORTED_MEDIA_FEATURE',
+    ],
+    [
+      'segmented-mpeg-ts-packet-loss',
+      {
+        ...segmentedTs,
+        blob: new Blob([
+          tsBytes.subarray(0, lostTsPacket),
+          tsBytes.subarray(lostTsPacket + tsPacketSize),
+        ]),
+      },
+      'continuity counter is out of sequence. (segment 1, PID 257, byte offset 6956)',
+      'INVALID_INPUT',
+    ],
+  ]
+
+  for (const [label, input, message, code] of invalidInputs) {
+    add(`invalid input: ${label}`, async ({ createWorker, directory }) => {
       let failure
 
       try {
@@ -858,9 +997,16 @@ async function run(audioContext) {
         (await listNames(directory)).length === 0,
         'Invalid input left temporary files',
       )
-      checks.push({ invalidInput: label, code, cleanup: 'clean' })
-    }
 
+      return {
+        invalidInput: label,
+        code,
+        cleanup: 'clean',
+      }
+    })
+  }
+
+  add('cancellation', async ({ createWorker, directory }) => {
     const controller = new AbortController()
 
     try {
@@ -883,41 +1029,77 @@ async function run(audioContext) {
 
       throw new Error('Cancellation did not reject')
     } catch (error) {
-      assert(error.name === 'AbortError' && !isRemuxError(error), error.message)
+      if (!(
+        error instanceof DOMException &&
+        error.name === 'AbortError' &&
+        !isRemuxError(error)
+      )) {
+        throw error
+      }
     }
 
     assert(
       (await listNames(directory)).length === 0,
       'Cancellation left temporary files',
     )
-    checks.push({ cancellation: 'clean' })
 
-    for (const createFailure of [
+    return {
+      cancellation: 'clean',
+    }
+  })
+
+  const failures: [string, () => Worker][] = [
+    [
+      'factory failure',
       () => {
         throw new Error('factory failure')
       },
-      () =>
-        new Worker(new URL('crash.js', import.meta.url), { type: 'module' }),
-    ]) {
-      let failed = false
+    ],
+    [
+      'startup failure',
+      () => {
+        const worker = new Worker(new URL('./crash.ts', import.meta.url), {
+          type: 'module',
+        })
+
+        worker.addEventListener('error', event => event.preventDefault(), {
+          once: true,
+        })
+
+        return worker
+      },
+    ],
+  ]
+
+  for (const [name, createWorker] of failures) {
+    add(`Worker ${name}`, async ({ directory }) => {
+      let failure
 
       try {
         await runMediaJob(
           { operation: MEDIA_JOB_OPERATION.remux, input: video },
-          { createWorker: createFailure, directory },
+          { createWorker, directory },
         )
-      } catch {
-        failed = true
+      } catch (error) {
+        failure = error
       }
 
-      assert(failed, 'Worker failure did not reject')
+      assert(
+        failure instanceof Error && failure.message.includes(name),
+        `Unexpected Worker error: ${failure}`,
+      )
       assert(
         (await listNames(directory)).length === 0,
         'Failed Worker left files',
       )
-    }
 
-    checks.push({ workerFailure: 'clean' })
+      return {
+        workerFailure: 'clean',
+      }
+    })
+  }
+
+  add('concurrent jobs', async ({ createWorker, directory }) => {
     // Two simultaneous jobs must use exclusive files and leave no locks behind.
     const concurrent = await Promise.all(
       [1, 2].map(() =>
@@ -933,29 +1115,11 @@ async function run(audioContext) {
       (await listNames(directory)).length === 0,
       'Concurrent jobs left files',
     )
-    checks.push({ concurrency: 'clean' })
-    output.textContent = JSON.stringify({ status: 'passed', checks }, null, 2)
-  } finally {
-    await root.removeEntry(directoryName, { recursive: true })
-  }
+
+    return {
+      concurrency: 'clean',
+    }
+  })
+
+  return checks
 }
-
-document.querySelector('#run').addEventListener('click', async () => {
-  output.textContent = 'Running'
-
-  const audioContext =
-    typeof AudioContext === 'undefined' ? null : new AudioContext()
-
-  try {
-    await audioContext?.resume()
-    await run(audioContext)
-  } catch (error) {
-    output.textContent = JSON.stringify(
-      { status: 'failed', message: error.message, stack: error.stack, checks },
-      null,
-      2,
-    )
-  } finally {
-    await audioContext?.close()
-  }
-})

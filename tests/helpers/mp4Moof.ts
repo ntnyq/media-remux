@@ -461,7 +461,7 @@ export async function largeMoof(
      * @returns A Blob containing initialization, fragment metadata, media, and patches.
      * @throws {AssertionError} If the virtual file size is at least 64 MiB.
      */
-    blob: () => {
+    blob() {
       assert.ok(size < 64 * 1024 * 1024)
 
       return new Blob([readRange(0, size)])
@@ -686,5 +686,10 @@ export async function encryptedMoof(
     },
   })
 
-  return { ...fixture, source, key, requests }
+  return {
+    ...fixture,
+    source,
+    key,
+    requests,
+  }
 }

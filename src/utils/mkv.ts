@@ -51,5 +51,9 @@ export function readVint(slice: FileSlice, signed = false) {
     allOnes &&= byte === 0xff
   }
 
-  return { value: signed ? value + 1 : value, width, allOnes }
+  return {
+    value: signed ? value + 1 : value,
+    width,
+    allOnes,
+  }
 }

@@ -3,7 +3,8 @@ import {
   MEDIA_JOB_OPERATION,
   REMUX_TRACK_SELECTION,
   runMediaJob,
-} from '../../dist/index.js'
+  type RemuxProgress,
+} from 'media-remux'
 
 /**
  * Runs serially to avoid overlapping Workers and disk contention.
@@ -13,7 +14,11 @@ import {
  * @param rounds - Number of serial runs for each input.
  * @returns Browser information and timing rows for every run.
  */
-export async function benchmark(inputs, rounds = 3) {
+export async function benchmark(
+  inputs: { name: string; blob: Blob }[],
+  rounds = 3,
+) {
+  const output = document.querySelector('#result')!
   const rows = []
   const root = await navigator.storage.getDirectory()
   const directoryName = `media-remux-benchmark-${crypto.randomUUID()}`
@@ -35,7 +40,7 @@ export async function benchmark(inputs, rounds = 3) {
 
       for (let round = 0; round < rounds; round++) {
         const started = performance.now()
-        const phases = {}
+        const phases: Partial<Record<RemuxProgress['phase'], number>> = {}
         const result = await runMediaJob(
           {
             operation: MEDIA_JOB_OPERATION.remux,
@@ -43,10 +48,11 @@ export async function benchmark(inputs, rounds = 3) {
             tracks: REMUX_TRACK_SELECTION.all,
           },
           {
-            createWorker: () =>
-              new Worker(new URL('worker.js', import.meta.url), {
+            createWorker() {
+              return new Worker(new URL('./worker.ts', import.meta.url), {
                 type: 'module',
-              }),
+              })
+            },
             onProgress(event) {
               phases[event.phase] ??= performance.now() - started
             },
@@ -68,7 +74,7 @@ export async function benchmark(inputs, rounds = 3) {
           mibPerSecond: blob.size / 1024 ** 2 / (elapsedMs / 1000),
           duration: result.duration,
         })
-        document.querySelector('#result').textContent = JSON.stringify(
+        output.textContent = JSON.stringify(
           { status: 'running', rows },
           null,
           2,
@@ -87,17 +93,15 @@ export async function benchmark(inputs, rounds = 3) {
     rows,
   }
 
-  document.querySelector('#result').textContent = JSON.stringify(
-    report,
-    null,
-    2,
-  )
+  output.textContent = JSON.stringify(report, null, 2)
 
   return report
 }
 
-document.querySelector('#run').addEventListener('click', async () => {
-  const inputs = [...document.querySelector('#files').files].map(blob => ({
+document.querySelector('#run')?.addEventListener('click', async () => {
+  const inputs = Array.from(
+    document.querySelector<HTMLInputElement>('#files')?.files ?? [],
+  ).map(blob => ({
     name: blob.name,
     blob,
   }))
@@ -105,10 +109,10 @@ document.querySelector('#run').addEventListener('click', async () => {
   try {
     await benchmark(inputs)
   } catch (error) {
-    document.querySelector('#result').textContent = JSON.stringify({
+    document.querySelector('#result')!.textContent = JSON.stringify({
       status: 'failed',
-      message: error.message,
-      stack: error.stack,
+      message: String(error),
+      stack: error instanceof Error ? error.stack : undefined,
     })
   }
 })

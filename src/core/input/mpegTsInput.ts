@@ -839,7 +839,10 @@ export async function openMpegTsInput(
     )
 
     if (isEmptyArray(selectedPids)) {
-      return { tracks, dispose }
+      return {
+        tracks,
+        dispose,
+      }
     }
 
     const reference = await timestampReference(demuxer, pids, selectedPids)
@@ -870,7 +873,10 @@ export async function openMpegTsInput(
       }
     }
 
-    return { tracks, dispose }
+    return {
+      tracks,
+      dispose,
+    }
   } catch (error) {
     dispose()
     checkAbort(signal)

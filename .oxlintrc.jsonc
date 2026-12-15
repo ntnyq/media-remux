@@ -10,6 +10,12 @@
     "typescript",
     "unicorn",
   ],
+  "jsPlugins": [
+    {
+      "name": "ntnyq",
+      "specifier": "@ntnyq/linter-rules",
+    },
+  ],
   "categories": {
     "correctness": "error",
     "suspicious": "error",
@@ -63,77 +69,111 @@
         "allowSeparateTypeImports": true,
       },
     ],
+    "no-void": "error",
     "one-var": ["error", "never"],
-  },
-  "overrides": [
-    {
-      "files": ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
-      "jsPlugins": [
-        {
-          "name": "ntnyq",
-          "specifier": "eslint-plugin-ntnyq",
-        },
-      ],
-      "rules": {
-        "ntnyq/padding-line-between-statements": [
-          "error",
-          // The last matching entry wins, so exceptions follow their general rules.
+    "ntnyq/indent-unindent": "error",
+    "ntnyq/no-explicit-void-return-type": "error",
+    "ntnyq/no-restricted-bindings": [
+      "error",
+      {
+        "restrictions": [
           {
-            "blankLine": "always",
-            "prev": "*",
-            "next": [
-              "if",
-              "for",
-              "while",
-              "do",
-              "switch",
-              "try",
-              "return",
-              "throw",
-            ],
-          },
-          {
-            "blankLine": "always",
-            "prev": ["if", "for", "while", "do", "switch", "try"],
-            "next": "*",
-          },
-          {
-            "blankLine": "always",
-            "prev": ["const", "let", "var"],
-            "next": "*",
-          },
-          {
-            "blankLine": "any",
-            "prev": ["const", "let", "var"],
-            "next": ["const", "let", "var"],
-          },
-          {
-            "blankLine": "always",
-            "prev": "*",
-            "next": ["function", "class"],
-          },
-          {
-            "blankLine": "always",
-            "prev": ["function", "class"],
-            "next": "*",
-          },
-          {
-            "blankLine": "always",
-            "prev": "import",
-            "next": "*",
-          },
-          {
-            "blankLine": "never",
-            "prev": "import",
-            "next": "import",
+            "names": ["error"],
+            "scope": "top-level",
+            "except": ["catch-parameter"],
+            "message": "Use a specific name such as requestError.",
           },
         ],
       },
+    ],
+    "ntnyq/object-curly-newline": "error",
+    "ntnyq/padding-line-between-statements": [
+      "error",
+      {
+        "blankLine": "always",
+        "prev": "*",
+        "next": [
+          "if",
+          "for",
+          "while",
+          "do",
+          "switch",
+          "try",
+          "return",
+          "throw",
+        ],
+      },
+      {
+        "blankLine": "always",
+        "prev": ["if", "for", "while", "do", "switch", "try"],
+        "next": "*",
+      },
+      {
+        "blankLine": "always",
+        "prev": ["const", "let", "var"],
+        "next": "*",
+      },
+      {
+        "blankLine": "any",
+        "prev": ["const", "let", "var"],
+        "next": ["const", "let", "var"],
+      },
+      {
+        "blankLine": "always",
+        "prev": "*",
+        "next": ["function", "class"],
+      },
+      {
+        "blankLine": "always",
+        "prev": ["function", "class"],
+        "next": "*",
+      },
+      {
+        "blankLine": "always",
+        "prev": "import",
+        "next": "*",
+      },
+      {
+        "blankLine": "never",
+        "prev": "import",
+        "next": "import",
+      },
+    ],
+    "ntnyq/prefer-newline-after-file-header": "error",
+    "ntnyq/prefer-object-method-syntax": [
+      "error",
+      {
+        "allowArrowFunctions": "singleLineOnly",
+        "avoidQuotes": true,
+        "fix": true,
+      },
+    ],
+    "ntnyq/return-object-multiline": "error",
+  },
+  "overrides": [
+    {
+      "files": ["*.config.{ts,mjs,mts}"],
+      "rules": {
+        "sort-keys": "error",
+      },
     },
     {
-      "files": ["*.config.{ts,mjs}"],
+      "files": [
+        "**/types.ts",
+        "**/types/*.ts",
+        "**/constants.ts",
+        "**/constants/*.ts",
+        "**/utils.ts",
+        "**/utils/*.ts",
+      ],
       "rules": {
-        "sort-keys": "warn",
+        "ntnyq/require-top-level-jsdoc": "error",
+        "jsdoc/no-blank-blocks": "error",
+        "jsdoc/require-param": "error",
+        "jsdoc/require-param-name": "error",
+        "jsdoc/require-param-description": "error",
+        "jsdoc/require-returns": "error",
+        "jsdoc/require-returns-description": "error",
       },
     },
     {

@@ -49,7 +49,12 @@ function transportPackets(data: Buffer) {
         ? packet.subarray(packet[3]! & 0x20 ? 5 + packet[4]! : 4)
         : packet.subarray(packetSize)
 
-    return { packet, pid, startsPes, payload }
+    return {
+      packet,
+      pid,
+      startsPes,
+      payload,
+    }
   })
 }
 
@@ -191,7 +196,10 @@ async function remux(input: RemuxInput, tracks?: RemuxTrackSelection) {
     ...(tracks === undefined ? {} : { tracks }),
   })
 
-  return { result, output: target.blob() }
+  return {
+    result,
+    output: target.blob(),
+  }
 }
 
 test('preserves the last presented VFR frame across TS remuxes and concatenation', async () => {
@@ -301,7 +309,11 @@ async function ascendingRenditions() {
   shiftPesTimestamps(low, -clock)
   shiftPesTimestamps(high, clock)
 
-  return { low, high, repeat: bytes.subarray(renditionOffsets[2]) }
+  return {
+    low,
+    high,
+    repeat: bytes.subarray(renditionOffsets[2]),
+  }
 }
 
 test('advertises the largest AVC dimensions and level when the input starts at a lower rendition', async () => {

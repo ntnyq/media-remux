@@ -23,7 +23,7 @@ import { FileSlice } from '../vendor/mediabunny/src/reader'
  * @throws If the required WebCodecs APIs or encoder configuration are unavailable.
  * @throws The signal's abort reason if cancellation is detected.
  */
-export async function checkAacEncoder(signal?: AbortSignal): Promise<void> {
+export async function checkAacEncoder(signal?: AbortSignal) {
   checkAbort(signal)
 
   if (
@@ -55,7 +55,7 @@ export async function checkAacEncoder(signal?: AbortSignal): Promise<void> {
 export async function checkAudioDecoder(
   config: AudioDecoderConfig,
   signal?: AbortSignal,
-): Promise<void> {
+) {
   checkAbort(signal)
 
   if (
@@ -216,7 +216,10 @@ function aacDecoderConfig(config: AudioDecoderConfig): AudioDecoderConfig {
     )
   }
 
-  return { ...config, description: decoderSpecificInfo }
+  return {
+    ...config,
+    description: decoderSpecificInfo,
+  }
 }
 
 /**
@@ -255,10 +258,11 @@ export async function* encodeAac(
 ) {
   for await (const result of runAudioCodec<AudioData, AacChunk>(
     inputs,
-    (output, error) => {
+    (onOutput, error) => {
       const codec = new AudioEncoder({
-        output: (chunk, metadata) =>
-          output({ chunk, config: metadata?.decoderConfig }),
+        output(chunk, metadata) {
+          onOutput({ chunk, config: metadata?.decoderConfig })
+        },
         error,
       })
 

@@ -1,0 +1,21 @@
+import { playwright } from '@vitest/browser-playwright'
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  test: {
+    browser: {
+      enabled: true,
+      headless: true,
+      instances: [
+        {
+          browser: 'chromium',
+        },
+      ],
+      provider: playwright({
+        launchOptions: { channel: 'chrome' },
+      }),
+    },
+    include: ['tests/browser/**/*.browser.test.ts'],
+    testTimeout: 45_000,
+  },
+})

@@ -5,6 +5,10 @@
     "lib": ["DOM", "ES2024"],
     "module": "ESNext",
     "types": ["node"],
+    "paths": {
+      "media-remux": ["./src/index.ts"],
+      "media-remux/worker": ["./src/worker.ts"]
+    },
     "esModuleInterop": true,
     "skipLibCheck": true
   }

@@ -20,7 +20,10 @@ function jobDirectory() {
     removeEntry,
   } as unknown as FileSystemDirectoryHandle
 
-  return { directory, removeEntry }
+  return {
+    directory,
+    removeEntry,
+  }
 }
 
 test('a request deserialization failure ends the job and consumes the Worker slot', async () => {

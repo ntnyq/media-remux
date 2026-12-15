@@ -47,7 +47,10 @@ async function readBlockGroup(reader: MkvReader, group: MkvElement) {
     throw invalidMkv('Missing Block in an MKV BlockGroup.')
   }
 
-  return { ...result, block: result.block }
+  return {
+    ...result,
+    block: result.block,
+  }
 }
 
 /**
@@ -186,7 +189,10 @@ export async function readMkvFrameLayout(reader: MkvReader, block: MkvBlock) {
   }
 
   if (block.lacing === 0) {
-    return { firstFrameOffset: block.offset, sizes: [block.end - block.offset] }
+    return {
+      firstFrameOffset: block.offset,
+      sizes: [block.end - block.offset],
+    }
   }
 
   const count = readU8(await reader.slice(block.offset, 1)) + 1
@@ -207,7 +213,10 @@ export async function readMkvFrameLayout(reader: MkvReader, block: MkvBlock) {
       throw invalidMkv('Invalid fixed-size MKV lace.')
     }
 
-    return { firstFrameOffset: offset, sizes: Array<number>(count).fill(size) }
+    return {
+      firstFrameOffset: offset,
+      sizes: Array<number>(count).fill(size),
+    }
   }
 
   for (let index = 0; index < count - 1; index++) {
@@ -258,5 +267,8 @@ export async function readMkvFrameLayout(reader: MkvReader, block: MkvBlock) {
 
   sizes.push(remainder)
 
-  return { firstFrameOffset: offset, sizes }
+  return {
+    firstFrameOffset: offset,
+    sizes,
+  }
 }

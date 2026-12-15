@@ -311,9 +311,13 @@ test.each([
       try {
         await output[operation]()
 
-        return { error: undefined }
+        return {
+          error: undefined,
+        }
       } catch (error) {
-        return { error }
+        return {
+          error,
+        }
       } finally {
         isSettled = true
       }

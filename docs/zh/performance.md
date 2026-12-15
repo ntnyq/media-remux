@@ -23,7 +23,7 @@
 
 ## 复现
 
-运行 `pnpm build`，通过本地静态服务器提供仓库文件，然后打开 [`tests/browser/benchmark.html`](../../tests/browser/benchmark.html)。选择输入并运行基准测试。页面在计时前将输入暂存到 OPFS，结束后释放输出及暂存的输入。另可使用[浏览器集成测试页](../../tests/browser/index.html)验证输出与清理行为。
+运行 `pnpm build` 和 `pnpm exec vite`，然后在 Vite 本地服务上打开 [`tests/browser/benchmark.html`](../../tests/browser/benchmark.html)。选择输入并运行基准测试。页面在计时前将输入暂存到 OPFS，结束后释放输出及暂存的输入。另可使用[浏览器集成测试页](../../tests/browser/index.html)验证输出与清理行为。
 
 测试素材由 FFmpeg 生成：
 

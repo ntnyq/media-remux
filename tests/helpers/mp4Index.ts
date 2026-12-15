@@ -606,8 +606,9 @@ export async function indexedMp4(
      * @param index - Zero-based sample index.
      * @returns A new byte array containing the sample payload.
      */
-    packet: (index: number) =>
-      media.slice(offsets[index]!, offsets[index]! + sizes[index]!),
+    packet(index: number) {
+      return media.slice(offsets[index]!, offsets[index]! + sizes[index]!)
+    },
 
     /**
      * Materializes the sparse file by filling gaps between stored segments.

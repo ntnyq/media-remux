@@ -60,5 +60,8 @@ export function createStorageQueue(
     return (disposal ??= queue.then(closeFiles))
   }
 
-  return { enqueueOperation, dispose }
+  return {
+    enqueueOperation,
+    dispose,
+  }
 }

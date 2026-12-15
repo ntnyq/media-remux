@@ -87,7 +87,10 @@ export async function diskStorage(): Promise<RemuxStorage> {
 
   onTestFinished(() => samples.dispose())
 
-  return { fragmentIndex, fragmentSamples: samples.store }
+  return {
+    fragmentIndex,
+    fragmentSamples: samples.store,
+  }
 }
 
 /**

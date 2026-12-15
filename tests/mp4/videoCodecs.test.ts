@@ -68,7 +68,11 @@ function videoEntry(data: Buffer) {
   const entry = boxes(payload.subarray(8))[0]!
 
   // The VisualSampleEntry body starts after the box header and is 78 bytes.
-  return { stsd: payload, type: entry.type, children: entry.bytes.subarray(86) }
+  return {
+    stsd: payload,
+    type: entry.type,
+    children: entry.bytes.subarray(86),
+  }
 }
 
 /**
@@ -111,7 +115,10 @@ function av1FragmentStarts(data: Buffer) {
  */
 async function encodedPackets(input: Blob, kind: 'video' | 'audio') {
   return (await packets(input, kind, { applyAudioEdit: true })).map(
-    ({ data, type }) => ({ data, type }),
+    ({ data, type }) => ({
+      data,
+      type,
+    }),
   )
 }
 
@@ -646,7 +653,10 @@ test('preserves an AV1 video gap across a segment boundary and repeated remux', 
       const expected = [...source, ...source]
 
       expect(
-        actual.map(packet => ({ data: packet.data, type: packet.type })),
+        actual.map(packet => ({
+          data: packet.data,
+          type: packet.type,
+        })),
       ).toStrictEqual(
         expected.map(packet => ({
           data: packet.data,

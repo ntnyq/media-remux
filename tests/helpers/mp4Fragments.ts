@@ -283,14 +283,23 @@ export async function fragmentedMp4(
    */
   function location(index: number) {
     if (tracks === 1) {
-      return { track: 1, index }
+      return {
+        track: 1,
+        index,
+      }
     }
 
     if (index < shorterTrackFragments * 2) {
-      return { track: (index % 2) + 1, index: Math.floor(index / 2) }
+      return {
+        track: (index % 2) + 1,
+        index: Math.floor(index / 2),
+      }
     }
 
-    return { track: 1, index: index - shorterTrackFragments }
+    return {
+      track: 1,
+      index: index - shorterTrackFragments,
+    }
   }
 
   /**
@@ -640,8 +649,11 @@ export async function fragmentedMp4(
      * @param index - Zero-based sample index within a track.
      * @returns The presentation timestamp in seconds.
      */
-    timestamp: (index: number) =>
-      (Math.floor(index / 3) * 3072 + relativeTimestamp(index % 3)) / 48_000,
+    timestamp(index: number) {
+      return (
+        (Math.floor(index / 3) * 3072 + relativeTimestamp(index % 3)) / 48_000
+      )
+    },
 
     /**
      * Resolves the absolute byte offset of a track fragment.
@@ -650,8 +662,9 @@ export async function fragmentedMp4(
      * @param index - Zero-based fragment index within the track.
      * @returns The byte offset of the fragment's moof box.
      */
-    fragmentOffset: (track: number, index: number) =>
-      fragmentStart + physicalIndex(track, index) * stride,
+    fragmentOffset(track: number, index: number) {
+      return fragmentStart + physicalIndex(track, index) * stride
+    },
 
     /**
      * Materializes the complete virtual file for small fixtures.

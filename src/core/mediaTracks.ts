@@ -422,7 +422,12 @@ export async function inspectTracks(
       )
     }
 
-    return { trackStart, trackEnd, count, skipped }
+    return {
+      trackStart,
+      trackEnd,
+      count,
+      skipped,
+    }
   }
 
   for (const [index, track] of tracks.entries()) {

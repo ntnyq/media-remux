@@ -150,7 +150,11 @@ test.each(['AudioDecoder', 'AudioEncoder'])(
     vi.stubGlobal('AudioData', {})
     vi.stubGlobal('EncodedAudioChunk', {})
     vi.stubGlobal('AudioDecoder', {
-      isConfigSupported: () => ({ supported: true }),
+      isConfigSupported() {
+        return {
+          supported: true,
+        }
+      },
     })
     vi.stubGlobal(name, {
       isConfigSupported() {

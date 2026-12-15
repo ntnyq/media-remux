@@ -41,7 +41,10 @@ async function openJobFiles(path: readonly string[]) {
     temporary.getDirectoryHandle(JOB_SPOOL_DIRECTORY),
   ])
 
-  return { handle, directory }
+  return {
+    handle,
+    directory,
+  }
 }
 
 /**

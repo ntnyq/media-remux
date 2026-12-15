@@ -5,6 +5,6 @@
  * @returns Nothing when the signal is absent or has not been aborted.
  * @throws The signal's abort reason when it has been aborted.
  */
-export function checkAbort(signal?: AbortSignal): void {
+export function checkAbort(signal?: AbortSignal) {
   signal?.throwIfAborted()
 }

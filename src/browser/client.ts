@@ -79,10 +79,7 @@ function captureJob(job: MediaJob): MediaJob {
  * @returns A promise resolving when removal succeeds or the entry is already absent.
  * @throws If removal fails permanently or remains locked after five retries.
  */
-async function removeJob(
-  directory: FileSystemDirectoryHandle,
-  name: string,
-): Promise<void> {
+async function removeJob(directory: FileSystemDirectoryHandle, name: string) {
   await retry(
     async () => {
       try {
@@ -99,11 +96,14 @@ async function removeJob(
       // Worker termination can precede release of its OPFS locks.
       maxAttempts: 6,
       backoff: (_error, { attempt }) => 50 * attempt,
-      shouldRetry: error =>
-        error instanceof DOMException &&
-        ['NoModificationAllowedError', 'InvalidStateError'].includes(
-          error.name,
-        ),
+      shouldRetry(error) {
+        return (
+          error instanceof DOMException &&
+          ['NoModificationAllowedError', 'InvalidStateError'].includes(
+            error.name,
+          )
+        )
+      },
     },
   )
 }
@@ -368,7 +368,11 @@ export async function runMediaJob(
       { type: result.mimeType },
     )
 
-    return { ...result, file: outputFile, dispose }
+    return {
+      ...result,
+      file: outputFile,
+      dispose,
+    }
   } catch (error) {
     worker?.terminate()
 
