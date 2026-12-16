@@ -10,7 +10,7 @@ document.querySelector('#run')?.addEventListener('click', async () => {
   try {
     for (const check of await browserChecks()) {
       if (check.supported) {
-        checks.push(await runBrowserCheck(check))
+        checks.push(await runBrowserCheck(check.run))
       }
     }
 

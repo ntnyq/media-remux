@@ -484,7 +484,7 @@ pnpm pack --dry-run
 
 Tests cover real byte-preserving output, B frames/AAC pre-roll, malformed FLV/MKV, AAC lacing, cancellation/I/O failures, sparse >4 GiB MP4, regular/TFRA/moof paging, partial disk I/O, sorting, and cleanup failures. If installed, FFmpeg independently decodes real outputs.
 
-On macOS with Google Chrome installed, run `pnpm build && pnpm test:browser` to run the same Worker, OPFS, playback, and native AAC checks as CI. Vitest Browser Mode uses Playwright to launch Chrome. Filter checks by name with `pnpm test:browser -t mpeg-ts`.
+On macOS with Google Chrome installed, run `pnpm exec playwright install webkit` and then `pnpm build && pnpm test:browser` to match CI. Chrome runs the full Worker, OPFS, playback, and native AAC suite. Playwright WebKit runs one video-only Worker test that verifies MP4 output and OPFS cleanup without an AAC encoder. Run it alone with `pnpm test:browser --project webkit` or filter checks by name with `pnpm test:browser -t mpeg-ts`.
 
 For interactive checks, run `pnpm exec vite` after building and open `/tests/browser/index.html` on the local server. `tests/browser/benchmark.html` measures selected files serially over three rounds.
 

@@ -465,7 +465,9 @@ async function verifyMp3Preroll(
   }
 }
 
-export async function runBrowserCheck(check: BrowserCheck) {
+export async function runBrowserCheck<T>(
+  run: (options: BrowserOptions) => Promise<T>,
+) {
   const root = await navigator.storage.getDirectory()
   const directoryName = `media-remux-browser-test-${crypto.randomUUID()}`
   const directory = await root.getDirectoryHandle(directoryName, {
@@ -475,10 +477,58 @@ export async function runBrowserCheck(check: BrowserCheck) {
     new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
 
   try {
-    return await check.run({ createWorker, directory })
+    return await run({ createWorker, directory })
   } finally {
     await root.removeEntry(directoryName, { recursive: true })
   }
+}
+
+async function verifyOpfs(
+  job: MediaJob,
+  { createWorker, directory }: BrowserOptions,
+) {
+  const progress: RemuxProgress[] = []
+  const result = await runMediaJob(job, {
+    createWorker,
+    directory,
+    onProgress: event => progress.push(event),
+  })
+
+  assert(result.file.size > 1000, 'Output is empty')
+  assert(
+    progress.some(event => event.phase === 'finalize'),
+    'Missing finalization progress',
+  )
+  const names = await listNames(directory)
+
+  assert(names.length === 1 && names[0], 'Unexpected job directory count')
+  const temporary = await directory.getDirectoryHandle(names[0])
+  const files = await listNames(temporary)
+
+  assert(
+    files.length === 1 && files[0] === 'output.mp4',
+    'Expected only output.mp4 after completion',
+  )
+  const outputBytes = new Uint8Array(
+    await result.file.slice(4, 8).arrayBuffer(),
+  )
+
+  assert(new TextDecoder().decode(outputBytes) === 'ftyp', 'Output is not MP4')
+  await result.dispose()
+  assert((await listNames(directory)).length === 0, 'dispose left files behind')
+  await result.dispose()
+
+  return {
+    operation: job.operation,
+    size: result.file.size,
+    duration: result.duration,
+  }
+}
+
+export async function remuxVideoOnly(options: BrowserOptions) {
+  const input = await fixture('video.mp4')
+
+  return verifyOpfs({ operation: MEDIA_JOB_OPERATION.remux, input }, options)
 }
 
 export async function browserChecks() {
@@ -510,49 +560,7 @@ export async function browserChecks() {
   ]
 
   for (const [name, job] of jobs) {
-    add(`OPFS: ${name}`, async ({ createWorker, directory }) => {
-      const progress: RemuxProgress[] = []
-      const result = await runMediaJob(job, {
-        createWorker,
-        directory,
-        onProgress: event => progress.push(event),
-      })
-
-      assert(result.file.size > 1000, 'Output is empty')
-      assert(
-        progress.some(event => event.phase === 'finalize'),
-        'Missing finalization progress',
-      )
-      const names = await listNames(directory)
-
-      assert(names.length === 1 && names[0], 'Unexpected job directory count')
-      const temporary = await directory.getDirectoryHandle(names[0])
-
-      assert(
-        JSON.stringify(await listNames(temporary)) === '["output.mp4"]',
-        'Spools survived completion',
-      )
-      const outputBytes = new Uint8Array(
-        await result.file.slice(4, 8).arrayBuffer(),
-      )
-
-      assert(
-        new TextDecoder().decode(outputBytes) === 'ftyp',
-        'Output is not MP4',
-      )
-      await result.dispose()
-      await result.dispose()
-      assert(
-        (await listNames(directory)).length === 0,
-        'dispose left files behind',
-      )
-
-      return {
-        operation: job.operation,
-        size: result.file.size,
-        duration: result.duration,
-      }
-    })
+    add(`OPFS: ${name}`, options => verifyOpfs(job, options))
   }
 
   const vfr = await fixture('vfr-bframes.mp4')

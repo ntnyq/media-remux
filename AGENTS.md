@@ -17,7 +17,7 @@ Use a Node version supported by `package.json` and the pinned pnpm version.
 - `pnpm install --frozen-lockfile` installs dependencies from the lockfile.
 - `pnpm build` bundles both entry points and emits TypeScript declarations in `dist/`. `pnpm dev` rebuilds on changes.
 - `pnpm release:check` runs formatting, lint, type checking, and Vitest. Run `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, or `pnpm test` individually when iterating.
-- `pnpm build && pnpm test:browser` runs the Vitest browser suite in Google Chrome via Playwright. CI runs it on macOS. For interactive checks, run `pnpm exec vite` after building and open `/tests/browser/index.html` on the local server.
+- On macOS with Google Chrome installed, run `pnpm exec playwright install webkit` before `pnpm build && pnpm test:browser`. CI runs the full suite in Chrome and one video-only Worker/OPFS test in Playwright WebKit. For interactive checks, run `pnpm exec vite` after building and open `/tests/browser/index.html` on the local server.
 
 ## Coding Style and Naming
 

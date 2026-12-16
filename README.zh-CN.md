@@ -483,7 +483,7 @@ pnpm pack --dry-run
 
 测试覆盖真实媒体输出的字节保真、B 帧/AAC 预滚、异常 FLV/MKV、AAC lacing、取消/I/O 失败、超过 4 GiB 的稀疏 MP4、常规索引/TFRA/moof 分页、部分磁盘 I/O、排序和清理失败。如果已安装 FFmpeg，还会使用它独立解码真实输出进行验证。
 
-在装有 Google Chrome 的 macOS 上运行 `pnpm build && pnpm test:browser`，即可运行与 CI 相同的 Worker、OPFS、播放及原生 AAC 检查。Vitest 浏览器模式通过 Playwright 启动 Chrome。可用 `pnpm test:browser -t mpeg-ts` 按名称筛选用例。
+在装有 Google Chrome 的 macOS 上，先运行 `pnpm exec playwright install webkit`，再运行 `pnpm build && pnpm test:browser`，即可执行与 CI 相同的浏览器测试。Chrome 运行完整的 Worker、OPFS、播放及原生 AAC 测试。Playwright WebKit 仅运行一条纯视频 Worker 用例，验证 MP4 输出和 OPFS 清理，无需 AAC 编码器。可用 `pnpm test:browser --project webkit` 单独运行 WebKit 测试，或用 `pnpm test:browser -t mpeg-ts` 按名称筛选用例。
 
 手动检查时，构建后运行 `pnpm exec vite`，在本地服务上打开 `/tests/browser/index.html`。`tests/browser/benchmark.html` 会对所选文件串行执行三轮性能测量。
 
