@@ -138,6 +138,90 @@ test('shifts audio PTS and inferred DTS together in the MP4 written by combine',
   }
 })
 
+test.for(['progressive.mkv', 'progressive.flv'])(
+  'keeps the first AAC DTS and all decoded samples from %s',
+  async (name, context) => {
+    const exec = promisify(execFile)
+    const source = await fixture(name)
+    const target = memoryTarget()
+    const options = { storage: await diskStorage(), writable: target.writable }
+    const copies = name.endsWith('.flv') ? 4 : 1
+
+    if (copies === 1) {
+      await combineTracks(await fixture('video.mp4'), source, {
+        ...options,
+        timeline: 'align-starts',
+      })
+    } else {
+      await concatMedia(
+        Array.from({ length: copies }, () => source),
+        { ...options, tracks: 'audio' },
+      )
+    }
+
+    const output = target.blob()
+    const audio = await packets(output, 'audio')
+    const frames = (await packets(source, 'audio')).length * copies
+
+    expect(audio).toHaveLength(frames)
+    expect(audio[0]).toMatchObject({ timestamp: 0, decodeTimestamp: 0 })
+
+    try {
+      await exec('ffprobe', ['-version'])
+      await exec('ffmpeg', ['-version'])
+    } catch {
+      context.skip()
+
+      return
+    }
+
+    const directory = await mkdtemp(join(tmpdir(), 'media-remux-aac-'))
+
+    try {
+      const path = join(directory, 'output.mp4')
+
+      await writeFile(path, new Uint8Array(await output.arrayBuffer()))
+      const probe = await exec('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'a:0',
+        '-read_intervals',
+        '%+#1',
+        '-show_entries',
+        'packet=pts,dts',
+        '-of',
+        'csv=p=0',
+        path,
+      ])
+      const pcm = await exec(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-i',
+          path,
+          '-map',
+          '0:a:0',
+          '-ac',
+          '1',
+          '-f',
+          's16le',
+          'pipe:1',
+        ],
+        { encoding: 'buffer' },
+      )
+
+      expect
+        .soft(probe.stdout.trim().split(',').slice(0, 2))
+        .toStrictEqual(['0', '0'])
+      expect(pcm.stdout.length / 2).toBe(frames * 1024)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+)
+
 test('aligns fragmented MP4 video with TS AAC without dropping decoded audio frames', async context => {
   const exec = promisify(execFile)
 

@@ -13,7 +13,7 @@ import type {
   PacketTrack,
   SegmentPlan,
 } from '../types'
-import { checkAbort, createRemuxError } from '../utils'
+import { checkAbort, createRemuxError, withRemuxErrorCode } from '../utils'
 import {
   GLOBAL_TIMESCALE,
   MAX_MP4_UINT32,
@@ -25,6 +25,33 @@ import {
 } from '../vendor/mediabunny/src/isobmff/isobmff-muxer'
 import type { IsobmffTrackTiming } from '../vendor/mediabunny/src/output-format'
 import type { EncodedPacket } from '../vendor/mediabunny/src/packet'
+
+/**
+ * Classifies MP4 timing overflows without intercepting unrelated read errors.
+ *
+ * @param field - Unsigned sample field to validate.
+ * @param ticks - Quantized value in output track ticks.
+ * @returns Nothing.
+ * @throws A coded RangeError if the field cannot represent the value.
+ */
+function validateMp4TimingField(
+  field: 'duration' | 'compositionOffset',
+  ticks: number,
+) {
+  try {
+    if (field === 'duration') {
+      validateMp4SampleDuration(ticks)
+    } else {
+      validateMp4CompositionOffset(ticks, true)
+    }
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw withRemuxErrorCode(error, REMUX_ERROR_CODE.unsupportedMediaFeature)
+    }
+
+    throw error
+  }
+}
 
 /**
  * Plans decode clocks without retaining individual packet metadata.
@@ -126,7 +153,7 @@ export function createDecodeTimeline(
           clock.decodeTickRemainder,
         )
 
-        validateMp4SampleDuration(quantized.ticks)
+        validateMp4TimingField('duration', quantized.ticks)
 
         // Use the source DTS when available. Later segments keep the output's
         // continuous clock, using source DTS deltas for each sample.
@@ -158,12 +185,11 @@ export function createDecodeTimeline(
      * Applies the segment's presentation shifts to its decode constraints.
      *
      * @param plan - Validated shared presentation origin and span, in seconds.
-     * @param unshiftedStart - Earliest playable timestamp before track alignment.
      * @returns Nothing.
      * @throws If the output duration cannot be represented exactly in movie ticks
      * or AV1 decode time overlaps between segments.
      */
-    finishSegment(plan: SegmentPlan, unshiftedStart: number) {
+    finishSegment(plan: SegmentPlan) {
       const segmentEnd = elapsedPresentationSeconds + plan.duration
 
       if (!Number.isSafeInteger(intoTimescale(segmentEnd, GLOBAL_TIMESCALE))) {
@@ -219,17 +245,17 @@ export function createDecodeTimeline(
             latestOrigin,
           )
 
-          const sourceOrigin = clock.sourceDecodeStart
-          // Shift the inferred decode start by the same amount as presentation.
-          const shiftTicks = Math.round(
-            (unshiftedStart - origin) * clock.timescale,
-          )
-          const decodeStartTicks = isUndefined(sourceOrigin)
-            ? clock.decodeStartTicks + shiftTicks
-            : Math.round(
-                (sourceOrigin - origin + elapsedPresentationSeconds) *
-                  clock.timescale,
-              )
+          // Infer missing DTS from this track's first visible timestamp.
+          // Subsequent segments continue the existing output decode clock.
+          if (clock.start === Infinity) {
+            const sourceStart = clock.sourceDecodeStart ?? clock.segmentStart
+
+            clock.decodeStartTicks = Math.round(
+              (sourceStart - origin + elapsedPresentationSeconds) *
+                clock.timescale,
+            )
+          }
+
           // The muxer rounds composition offsets to the nearest tick. A PTS
           // fractionally before DTS can still have a zero encoded offset.
           const earliestTicks = Math.min(
@@ -237,7 +263,10 @@ export function createDecodeTimeline(
             Math.floor(Math.min(clock.start, segmentStart) * clock.timescale),
           )
 
-          clock.decodeStartTicks = Math.min(decodeStartTicks, earliestTicks)
+          clock.decodeStartTicks = Math.min(
+            clock.decodeStartTicks,
+            earliestTicks,
+          )
           clock.sourceDecodeStart = undefined
         }
 
@@ -358,7 +387,8 @@ export function createDecodeTimeline(
             const duration = packet.sideData.decodeDuration!
 
             if (clock.isAv1) {
-              validateMp4SampleDuration(
+              validateMp4TimingField(
+                'duration',
                 quantizeAv1SampleTiming(timestamp, duration, timescale)
                   .durationTicks,
               )
@@ -369,9 +399,9 @@ export function createDecodeTimeline(
                 timestampOffset -
                 (decodeTimestamp - timestampOffset)
 
-              validateMp4CompositionOffset(
+              validateMp4TimingField(
+                'compositionOffset',
                 intoTimescale(composition, timescale),
-                true,
               )
 
               const quantized = quantizeDecodeDuration(

@@ -149,6 +149,28 @@ function tags(bytes: Uint8Array) {
   return entries
 }
 
+test('anchors rounded FLV AAC timestamps to the sample clock and retains gaps', async () => {
+  const bytes = Buffer.from(
+    await (await fixture('progressive.flv')).arrayBuffer(),
+  )
+  const frames = tags(bytes).filter(
+    tag => tag.type === 8 && tag.packetType === 1,
+  )
+
+  for (const { offset } of frames.slice(3)) {
+    bytes.writeUIntBE(bytes.readUIntBE(offset + 4, 3) + 1, offset + 4, 3)
+  }
+
+  const audio = await packets(new Blob([bytes]), 'audio')
+
+  for (const [index, packet] of audio.entries()) {
+    const expected = 0.062 + (index * 1024) / 48_000 + (index >= 3 ? 0.001 : 0)
+
+    expect(packet.timestamp).toBeCloseTo(expected, 8)
+    expect(packet.decodeTimestamp).toBeCloseTo(expected, 8)
+  }
+})
+
 test('rejects an FLV PPS extending past the sequence header before writing', async () => {
   const bytes = Buffer.from(
     await (await fixture('progressive.flv')).arrayBuffer(),

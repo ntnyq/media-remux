@@ -236,7 +236,10 @@ test.each([
         writable: target.writable,
         storage: await diskStorage(),
       }),
-    ).rejects.toThrow(/sample duration.*32-bit/iu)
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_MEDIA_FEATURE',
+      message: expect.stringMatching(/sample duration.*32-bit/iu),
+    })
     expect(target.state).toStrictEqual({
       isAborted: false,
       isClosed: false,
@@ -292,7 +295,10 @@ test.each([
         writable: target.writable,
         storage: await diskStorage(),
       }),
-    ).rejects.toThrow(/composition offset.*32-bit/iu)
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_MEDIA_FEATURE',
+      message: expect.stringMatching(/composition offset.*32-bit/iu),
+    })
     expect(target.state).toStrictEqual({
       isAborted: false,
       isClosed: false,
@@ -418,7 +424,7 @@ test.each([
       duration: (startTicks + durationTicks) / GLOBAL_TIMESCALE,
     }
 
-    timeline.finishSegment(plan, 0)
+    timeline.finishSegment(plan)
 
     const validation = timeline.validateSampleTiming(
       async function* (): AsyncGenerator<OutputSegment, void> {
@@ -426,14 +432,14 @@ test.each([
       },
     )
 
+    const overflow = expect.objectContaining({
+      name: 'RangeError',
+      code: 'UNSUPPORTED_MEDIA_FEATURE',
+      message: 'MP4 sample duration exceeds the unsigned 32-bit field range.',
+    })
+
     await expect(
       validation.catch((error: unknown) => error),
-    ).resolves.toStrictEqual(
-      overflows
-        ? new RangeError(
-            'MP4 sample duration exceeds the unsigned 32-bit field range.',
-          )
-        : undefined,
-    )
+    ).resolves.toStrictEqual(overflows ? overflow : undefined)
   },
 )

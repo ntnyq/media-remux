@@ -319,6 +319,9 @@ export class IsobmffDemuxer extends Demuxer {
             }
             throw new InvalidIsobmffInputError('Top-level box extends beyond the input or has an unsafe size.');
         }
+        if (boxInfo.name === 'moov' && this.moovEnd !== null && startPos >= this.moovEnd) {
+            throw new InvalidIsobmffInputError('Multiple top-level moov boxes. Use concatMedia with separate inputs.');
+        }
         return { slice, boxInfo };
     }
     /** Keep a sparse, ordered index even for files with one mdat per fragment. */
@@ -1025,26 +1028,32 @@ export class IsobmffDemuxer extends Demuxer {
                         }
                         this.movieTrackIds.add(track.id);
                     }
-                    if (track.id !== -1
-                        && track.timescale !== -1
-                        && track.info !== null
-                        && track.sampleTableByteOffset !== -1) {
+                    // Retain recognized tracks in file order. Only selection should surface
+                    // missing metadata, so another track can still be extracted on its own.
+                    if (track.info) {
                         const description = track.sampleDescriptionRange;
-                        if (description) {
+                        if (track.id === -1) {
+                            track.trackValidationError ??= new InvalidIsobmffInputError('Missing MP4 tkhd box.');
+                        }
+                        else if (track.timescale <= 0) {
+                            track.trackValidationError ??= new InvalidIsobmffInputError('Missing or invalid MP4 mdhd box.');
+                        }
+                        else if (track.sampleTableByteOffset === -1) {
+                            track.trackValidationError ??= new InvalidIsobmffInputError('Missing MP4 stbl box.');
+                        }
+                        else if (!description) {
+                            track.trackValidationError ??= new InvalidIsobmffInputError('Missing MP4 stsd box.');
+                        }
+                        else {
                             const { start, end } = description;
-                            await this.traverseBox(await this.readMovieSlice(start, end, end - start));
-                            track.sampleDescriptionRange = null;
+                            await this.readContiguousBoxes(await this.readMovieSlice(start, end, end - start));
                         }
-                        if (track.info.type === 'video' && track.info.width !== -1) {
-                            const videoTrack = track as InternalVideoTrack;
-                            track.trackBacking = new IsobmffVideoTrackBacking(videoTrack);
-                            this.tracks.push(track);
-                            this.idToTrack.set(track.id, track);
-                        }
-                        else if (track.info.type === 'audio' && track.info.numberOfChannels !== -1) {
-                            const audioTrack = track as InternalAudioTrack;
-                            track.trackBacking = new IsobmffAudioTrackBacking(audioTrack);
-                            this.tracks.push(track);
+                        track.sampleDescriptionRange = null;
+                        track.trackBacking = track.info.type === 'video'
+                            ? new IsobmffVideoTrackBacking(track as InternalVideoTrack)
+                            : new IsobmffAudioTrackBacking(track as InternalAudioTrack);
+                        this.tracks.push(track);
+                        if (track.id !== -1) {
                             this.idToTrack.set(track.id, track);
                         }
                     }
@@ -1144,11 +1153,15 @@ export class IsobmffDemuxer extends Demuxer {
                         track.timescale = readU32Be(slice);
                         track.durationInMediaTimescale = readU64Be(slice);
                     }
+                    else {
+                        track.trackValidationError ??= new InvalidIsobmffInputError('Invalid MP4 mdhd version.');
+                        break;
+                    }
                     if (track.durationInMediaTimescale === 2 ** (version === 1 ? 64 : 32) - 1) {
                         track.durationInMediaTimescale = -1; // An all-ones duration is unknown.
                     }
                     if (track.timescale === 0) {
-                        throw new InvalidIsobmffInputError('Invalid mdhd box: timescale must not be 0.');
+                        track.trackValidationError ??= new InvalidIsobmffInputError('Invalid mdhd box: timescale must not be 0.');
                     }
                     let language = readU16Be(slice);
                     if (language > 0) {
@@ -1235,6 +1248,9 @@ export class IsobmffDemuxer extends Demuxer {
                     slice.skip(3); // Flags
                     const entries = readU32Be(slice);
                     // A remux track has one decoder configuration for its whole lifetime.
+                    if (entries === 0) {
+                        throw new InvalidIsobmffInputError('Empty MP4 stsd box.');
+                    }
                     if (entries > 1) {
                         track.trackValidationError ??= new UnsupportedIsobmffInputError('Multiple MP4 sample descriptions are unsupported.');
                     }
@@ -2731,6 +2747,9 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
         throw new Error('Not implemented on base class.');
     }
     getInternalCodecId() {
+        if (this.internalTrack.internalCodecId === null) {
+            this.assertSupportedTrack();
+        }
         return this.internalTrack.internalCodecId;
     }
     getName() {
@@ -3077,18 +3096,18 @@ abstract class IsobmffTrackBacking implements InputTrackBacking {
     /** Looks for a packet in the fragments while trying to load as few fragments as possible to retrieve it. */
     private async performFragmentedLookup(
     // The fragment where we start looking
-    startFragment: Fragment | null, 
+    startFragment: Fragment | null,
     // This function returns the best-matching sample in a given fragment
     getMatchInFragment: (fragment: Fragment) => Promise<{
         sampleIndex: number;
         correctSampleFound: boolean;
-    }>, 
+    }>,
     // The timestamp with which we can search the lookup table
-    searchTimestamp: number, 
+    searchTimestamp: number,
     // The timestamp for which we know the correct sample will not come after it
-    latestTimestamp: number, options: PacketRetrievalOptions, 
+    latestTimestamp: number, options: PacketRetrievalOptions,
     // The position for which we know the correct sample will not come after it
-    stopPos = Infinity, 
+    stopPos = Infinity,
     // How many times we've retried due to a faulty lookup table entry
     lookupRetryCount = 0): Promise<EncodedPacket | null> {
         const demuxer = this.internalTrack.demuxer;

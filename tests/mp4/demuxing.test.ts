@@ -10,6 +10,86 @@ import { boxPayloads } from '../helpers/mp4Boxes'
 import { box, fragmentedMp4 } from '../helpers/mp4Fragments'
 import { indexedMp4 } from '../helpers/mp4Index'
 
+test.each(['video.mp4', 'hybrid.mp4'])(
+  'rejects a second top-level movie in %s before writing',
+  async name => {
+    const input = await fixture(name)
+    const target = memoryTarget()
+
+    await expect(
+      remuxMedia(new Blob([input, input]), {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: expect.stringMatching(/concatMedia/u),
+    })
+    expect(target.state.writes).toStrictEqual([])
+  },
+)
+
+test.each([
+  ['tkhd', 'missing'],
+  ['mdhd', 'missing'],
+  ['mdhd', 'invalid version'],
+  ['mdhd', 'zero timescale'],
+  ['stbl', 'missing'],
+  ['stsd', 'missing'],
+  ['stsd', 'empty'],
+])(
+  'reports an MP4 audio %s box with %s metadata only when selected',
+  async (type, problem) => {
+    const bytes = Buffer.from(
+      await (await fixture('progressive.mp4')).arrayBuffer(),
+    )
+    const audio = bytes.lastIndexOf(type)
+
+    expect(audio).toBeGreaterThan(bytes.indexOf(type))
+
+    if (problem === 'empty') {
+      bytes.writeUInt32BE(0, audio + 8)
+    } else if (problem === 'invalid version') {
+      bytes[audio + 4] = 2
+    } else if (problem === 'zero timescale') {
+      bytes.writeUInt32BE(0, audio + 16)
+    } else {
+      bytes.write('free', audio)
+    }
+
+    const input = new Blob([bytes])
+
+    for (const tracks of [
+      'all',
+      'audio',
+      'first-video-with-optional-audio',
+    ] as const) {
+      const target = memoryTarget()
+
+      await expect(
+        remuxMedia(input, {
+          tracks,
+          storage: await diskStorage(),
+          writable: target.writable,
+        }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+        message: expect.stringContaining(type),
+      })
+      expect(target.state.writes).toStrictEqual([])
+    }
+
+    const target = memoryTarget()
+
+    await remuxMedia(input, {
+      tracks: 'video',
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+    expect(await packets(target.blob(), 'video')).toHaveLength(48)
+  },
+)
+
 test('rejects a recognized MP4 without a movie box before writing', async () => {
   const bytes = Buffer.from(await (await fixture('video.mp4')).arrayBuffer())
   const [movie] = boxPayloads(bytes, 'moov')

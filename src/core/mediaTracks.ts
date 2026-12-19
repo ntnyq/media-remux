@@ -267,7 +267,6 @@ export async function inspectTracks(
   timeline?: CombineTimeline,
 ): Promise<SegmentPlan> {
   let start = Infinity
-  let unshiftedStart = Infinity
   let end = -Infinity
   let trimBefore: number | undefined
   let audioRange: SegmentPlan['audioRange']
@@ -440,8 +439,6 @@ export async function inspectTracks(
       manualOffset,
     )
 
-    unshiftedStart = Math.min(unshiftedStart, trackStart)
-
     const offset = alignStarts && count > 0 ? -trackStart : manualOffset
 
     start = Math.min(start, trackStart + offset)
@@ -469,7 +466,7 @@ export async function inspectTracks(
     ...(isUndefined(audioRange) ? {} : { audioRange }),
   }
 
-  decodeTimeline?.finishSegment(plan, unshiftedStart)
+  decodeTimeline?.finishSegment(plan)
 
   return plan
 }

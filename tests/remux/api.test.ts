@@ -7,6 +7,7 @@ import { expect, test } from 'vitest'
 import { combineTracks, concatMedia, isRemuxError, remuxMedia } from '../../src'
 import type { RemuxOptions, RemuxProgress } from '../../src'
 import { openMediaInput } from '../../src/core/input/openMediaInput'
+import { GLOBAL_TIMESCALE } from '../../src/vendor/mediabunny/src/isobmff/isobmff-muxer'
 import { diskStorage, fixture, memoryTarget, packets } from '../helpers/media'
 
 test('keeps the submitted segment list when the caller clears its selection during progress', async () => {
@@ -487,6 +488,10 @@ test('produces files independently accepted and decoded by FFmpeg when available
         '-xerror',
         '-i',
         path,
+        // The default frame-rate clock can round adjacent FLV video frames
+        // to the same tick when the first PTS is half a frame after audio.
+        '-enc_time_base:v',
+        `1:${GLOBAL_TIMESCALE}`,
         '-f',
         'null',
         '-',

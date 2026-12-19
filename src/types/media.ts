@@ -190,10 +190,9 @@ export interface DecodeTimeline {
    * Applies the segment's presentation shifts to its decode constraints.
    *
    * @param plan - Validated shared presentation origin and span, in seconds.
-   * @param unshiftedStart - Earliest playable timestamp before track alignment.
    * @returns Nothing.
    */
-  finishSegment(plan: SegmentPlan, unshiftedStart: number): void
+  finishSegment(plan: SegmentPlan): void
 
   /**
    * Checks MP4 sample fields whose quantization depends on the final timeline.

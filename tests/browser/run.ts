@@ -23,6 +23,7 @@ interface BrowserCheck {
 interface PlaybackOptions {
   label: string
   playToEnd?: boolean
+  seekAfterPlayback?: number
   waitForInitialFrame?: boolean
   timeoutMs?: number
   onFrame?: (time: number, metadata: VideoFrameCallbackMetadata) => void
@@ -57,6 +58,7 @@ async function playbackTiming(
   {
     label,
     playToEnd = false,
+    seekAfterPlayback,
     onFrame,
     waitForInitialFrame = true,
     timeoutMs = 10_000,
@@ -125,8 +127,25 @@ async function playbackTiming(
       )
     }
 
+    let seekFrame: number | undefined
+
+    if (seekAfterPlayback !== undefined) {
+      video.pause()
+      video.cancelVideoFrameCallback(callback)
+
+      const nextFrame = new Promise<number>(done => {
+        callback = video.requestVideoFrameCallback((_, metadata) => {
+          done(metadata.mediaTime)
+        })
+      })
+
+      video.currentTime = seekAfterPlayback
+      seekFrame = await Promise.race([nextFrame, failed])
+    }
+
     return {
       firstFrame,
+      seekFrame,
       duration: video.duration,
     }
   } finally {
@@ -161,30 +180,41 @@ async function verifyAv1Splice(
     )
 
     try {
-      let previousFrame = 0
-      let longestFrameInterval = 0
-      let resumedAt = 0
-      const actual = await playbackTiming(joined.file, {
+      const expectedResume = clip.duration
+      let lastBefore: number | undefined
+      let firstAfter: number | undefined
+
+      // Frame callbacks can skip the first frames after the gap when the main
+      // thread is busy. Seek while paused to check the splice timestamp separately.
+      const timing = await playbackTiming(joined.file, {
         label: 'av1-splice-gap',
         playToEnd: true,
         waitForInitialFrame: false,
+        seekAfterPlayback: expectedResume,
         onFrame(timestamp) {
-          const interval = timestamp - previousFrame
-
-          if (interval > longestFrameInterval) {
-            longestFrameInterval = interval
-            resumedAt = timestamp
+          if (timestamp < expectedResume) {
+            lastBefore = timestamp
+          } else {
+            firstAfter ??= timestamp
           }
-
-          previousFrame = timestamp
         },
       })
-      const expectedResume = clip.duration
+      const { seekFrame: resumedAt, ...actual } = timing
 
       assert(
-        longestFrameInterval > 0.8 &&
-          Math.abs(resumedAt - expectedResume) < 0.04,
-        'AV1 playback did not retain the gap and resume at the splice',
+        lastBefore !== undefined &&
+          firstAfter !== undefined &&
+          expectedResume - lastBefore > 0.8,
+        `AV1 playback did not retain the gap at ${expectedResume}s (observed ${lastBefore}s to ${firstAfter}s)`,
+      )
+      // Allow several missed callbacks at 30000/1001 fps during playback.
+      assert(
+        firstAfter - expectedResume < 0.2,
+        `AV1 playback resumed at ${firstAfter}s, expected ${expectedResume}s`,
+      )
+      assert(
+        resumedAt !== undefined && Math.abs(resumedAt - expectedResume) < 0.04,
+        `AV1 splice frame at ${resumedAt}s differs from ${expectedResume}s`,
       )
       assert(
         Math.abs(actual.duration - joined.duration) < 0.001,

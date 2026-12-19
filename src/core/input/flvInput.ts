@@ -24,6 +24,7 @@ import {
 } from '../../utils'
 import { readBlobBytes } from '../../utils/remuxInput'
 import { EncodedPacket } from '../../vendor/mediabunny/src/packet'
+import { createAacTimestampResolver } from './aacTimestamps'
 
 /**
  * Reads an exact FLV byte range with cancellation checks around the Blob read.
@@ -416,6 +417,10 @@ export async function openFlvInput(
       metadataOnly = false,
       skipPackets = 0,
     ) {
+      const resolveTimestamp =
+        codec === MEDIA_CODEC.aac
+          ? createAacTimestampResolver(defaultDuration, 0.001)
+          : undefined
       let pending: FlvTag | undefined
       let sequence = 0
       let lastDuration = defaultDuration
@@ -476,6 +481,10 @@ export async function openFlvInput(
           }
 
           pending = tag.packetType === 1 ? tag : undefined
+
+          if (pending && resolveTimestamp) {
+            pending.timestamp = resolveTimestamp(pending.timestamp, sequence)
+          }
         }
       }
 

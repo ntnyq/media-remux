@@ -367,6 +367,57 @@ test.each([
   },
 )
 
+test.each([0, 1])(
+  'rejects MKV AAC shortened to %i microseconds by the next PTS',
+  async interval => {
+    const scale = Buffer.alloc(8)
+
+    scale.writeDoubleBE(0.001)
+    const input = aacMatroska(
+      [element('23314f', scale)],
+      element(
+        '1f43b675',
+        element('e7', Buffer.of(0)),
+        element('a3', Buffer.of(0x81, 0, 0, 0x80, 1)),
+        element('a3', Buffer.of(0x81, 0, interval, 0x80, 2)),
+      ),
+    )
+    const target = memoryTarget()
+
+    await expect(
+      remuxMedia(input, {
+        storage: await diskStorage(),
+        writable: target.writable,
+      }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
+    expect(target.state.writes).toStrictEqual([])
+  },
+)
+
+test.each(['all', 'first-video-with-optional-audio'] as const)(
+  'selects disabled MKV audio according to the %s policy',
+  async tracks => {
+    const bytes = Buffer.from(
+      await (await fixture('progressive.mkv')).arrayBuffer(),
+    )
+    // Replace the audio FlagDefault (0) with FlagEnabled (0).
+    const flag = bytes.indexOf(Buffer.from('8881008685415f414143', 'hex'))
+
+    expect(flag).toBeGreaterThan(0)
+    bytes[flag] = 0xb9
+    const target = memoryTarget()
+
+    await remuxMedia(new Blob([bytes]), {
+      tracks,
+      storage: await diskStorage(),
+      writable: target.writable,
+    })
+    expect(await packets(target.blob(), 'audio')).toHaveLength(
+      tracks === 'all' ? 0 : 62,
+    )
+  },
+)
+
 test('rejects an MKV AAC duration that rounds down to zero audio ticks', async () => {
   const scale = Buffer.alloc(8)
 

@@ -26,6 +26,7 @@ import { resolveIsobmffColorInformation } from '../../vendor/mediabunny/src/isob
 import type { IsobmffColorInformation } from '../../vendor/mediabunny/src/isobmff/isobmff-misc'
 import { EncodedPacket } from '../../vendor/mediabunny/src/packet'
 import { readBytes } from '../../vendor/mediabunny/src/reader'
+import { createAacTimestampResolver } from './aacTimestamps'
 import { readMkvBlocks, readMkvFrameLayout } from './mkvBlocks'
 import { MkvReader } from './MkvReader'
 
@@ -350,6 +351,23 @@ async function inferVideoDuration(
 }
 
 /**
+ * Checks that an AAC frame remains visible after MP4 duration rounding.
+ *
+ * @param duration - Presentation duration in seconds after trimming.
+ * @param sampleRate - Number of audio ticks per second.
+ * @returns Nothing.
+ * @throws If the frame duration rounds to zero ticks.
+ */
+function validateAacDuration(duration: number, sampleRate: number) {
+  if (duration >= 0 && Math.round(duration * sampleRate) === 0) {
+    throw createRemuxError(
+      REMUX_ERROR_CODE.unsupportedMediaFeature,
+      'An MKV AAC frame with zero duration on the MP4 audio clock cannot be preserved.',
+    )
+  }
+}
+
+/**
  * Creates a repeatable decode-order reader for an AVC or AAC-LC track.
  *
  * @param reader - Range reader shared with subsequent frame iteration.
@@ -447,13 +465,13 @@ async function createPacketTrack(
     skipPackets = 0,
   ) {
     let sequence = 0
-    let audioOrigin = 0
-    let originSequence = 0
     let pendingAudio: EncodedPacket | undefined
-    const roundingLimit = Math.min(
-      (track.timestampScale * tick) / 1e9,
-      nominalDuration / 2,
-    )
+    const resolveTimestamp = aac
+      ? createAacTimestampResolver(
+          nominalDuration,
+          (track.timestampScale * tick) / 1e9,
+        )
+      : undefined
 
     for await (const block of readMkvBlocks(reader, segment, track, tick)) {
       if (block.lacing !== 0) {
@@ -473,24 +491,8 @@ async function createPacketTrack(
         reader,
         block,
       )
-      let timestamp = block.timestamp
-
-      if (aac) {
-        // A pair of rounded block timestamps can be off by less than one
-        // tick. Anchor each contiguous run to its first PTS to avoid drift.
-        const expected =
-          audioOrigin + (sequence - originSequence) * nominalDuration
-
-        if (
-          sequence > 0 &&
-          Math.abs(timestamp - expected) + 1e-9 < roundingLimit
-        ) {
-          timestamp = expected
-        } else {
-          audioOrigin = timestamp
-          originSequence = sequence
-        }
-      }
+      const timestamp =
+        resolveTimestamp?.(block.timestamp, sequence) ?? block.timestamp
 
       // Laced AAC frames are contiguous on the sample clock. Only the last
       // frame can be shortened. Preserve the original block end after rounding.
@@ -500,15 +502,10 @@ async function createPacketTrack(
           (sizes.length - 1) * nominalDuration +
           (block.timestamp - timestamp)
 
-      if (
-        aac &&
-        (block.duration === 0 ||
-          (lastDuration >= 0 &&
-            Math.round(lastDuration * aac.config.sampleRate) === 0))
-      ) {
-        throw createRemuxError(
-          REMUX_ERROR_CODE.unsupportedMediaFeature,
-          'An MKV AAC frame with zero duration on the MP4 audio clock cannot be preserved.',
+      if (aac) {
+        validateAacDuration(
+          block.duration === 0 ? 0 : lastDuration,
+          aac.config.sampleRate,
         )
       }
 
@@ -516,14 +513,18 @@ async function createPacketTrack(
         throw invalidMkv('Invalid MKV block duration for its frame count.')
       }
 
-      if (pendingAudio) {
+      if (pendingAudio && aac) {
         // A following PTS bounds the preceding frame's presentation even if
         // the block's declared duration overlaps it. Keep the AAC decode clock.
         const interval = timestamp - pendingAudio.timestamp
 
-        yield interval >= 0 && interval < pendingAudio.duration
-          ? pendingAudio.clone({ duration: interval })
-          : pendingAudio
+        if (interval >= 0 && interval < pendingAudio.duration) {
+          validateAacDuration(interval, aac.config.sampleRate)
+          yield pendingAudio.clone({ duration: interval })
+        } else {
+          yield pendingAudio
+        }
+
         pendingAudio = undefined
       }
 
@@ -637,7 +638,7 @@ export async function openMkvInput(
       }
 
       const candidates = available.filter(
-        track => track.type === type && track.isEnabled,
+        track => track.type === type && (first || track.isEnabled),
       )
       const selected = first
         ? candidates[0]
