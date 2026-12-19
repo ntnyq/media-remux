@@ -179,7 +179,13 @@ test('aligns fragmented MP4 video with TS AAC without dropping decoded audio fra
       path,
     ])
 
-    const { packets: audioPackets, streams } = JSON.parse(stdout)
+    const {
+      packets: audioPackets,
+      streams,
+    }: {
+      packets: unknown[]
+      streams: unknown[]
+    } = JSON.parse(stdout)
 
     expect({ firstPacket: audioPackets[0], streams }).toMatchObject({
       firstPacket: { pts_time: '0.000000', dts_time: '0.000000' },

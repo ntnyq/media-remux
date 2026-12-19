@@ -256,7 +256,7 @@ test('remuxes explicitly switched AVC renditions on the original A/V presentatio
   expect(audio).toHaveLength(141)
   expect(
     video.flatMap(({ type }, index) => (type === 'key' ? [index] : [])),
-  ).toEqual([0, 60, 90])
+  ).toStrictEqual([0, 60, 90])
 
   const origin = sourceAudio[0]!.timestamp
 
@@ -408,7 +408,7 @@ test('keeps a later IDR without the current rendition parameter sets out of the 
   expect(video).toHaveLength(150)
   expect(
     video.flatMap(({ type }, index) => (type === 'key' ? [index] : [])),
-  ).toEqual([0, 30])
+  ).toStrictEqual([0, 30])
 })
 
 test.each([0, -1, 1.5, 3, Number.NaN])(
@@ -453,7 +453,7 @@ test('remuxes consecutive TS fragments that start on dependent pictures', async 
   expect(audio).toHaveLength(109)
   expect(
     video.flatMap((packet, index) => (packet.type === 'key' ? [index] : [])),
-  ).toEqual([0, 16])
+  ).toStrictEqual([0, 16])
 
   for (const [index, packet] of video.entries()) {
     expect(packet.timestamp).toBeCloseTo(
@@ -483,12 +483,12 @@ test('remuxes and combines explicit TS segments with reset counters on the origi
 
   // Put a timestamp rollover and a gap at the first segment transition.
   shiftPesTimestamps(bytes, shift)
-  shiftPesTimestamps(bytes.subarray(segmentOffsets[1]!), gap)
+  shiftPesTimestamps(bytes.subarray(segmentOffsets[1]), gap)
 
   // Replace a service description packet with a video adaptation-only packet.
   // Its counter must not use up the reset opportunity for the video PID.
   const adaptation = bytes.subarray(
-    segmentOffsets[2]!,
+    segmentOffsets[2],
     segmentOffsets[2]! + packetSize,
   )
 
@@ -536,10 +536,12 @@ test('remuxes and combines explicit TS segments with reset counters on the origi
     encoded[0]!.map(
       packet => Math.round(packet.sideData.decodeTimestamp! * clock) - shift,
     ),
-  ).toEqual(videoPts.map((_, index) => index * 7500 + (index >= 7 ? gap : 0)))
+  ).toStrictEqual(
+    videoPts.map((_, index) => index * 7500 + (index >= 7 ? gap : 0)),
+  )
   expect(
     encoded[0]!.map(packet => Math.round(packet.timestamp * clock) - shift),
-  ).toEqual(videoPts.map((pts, index) => pts + (index >= 7 ? gap : 0)))
+  ).toStrictEqual(videoPts.map((pts, index) => pts + (index >= 7 ? gap : 0)))
 
   const baseline = await remux(continuous)
   const actual = await remux(input)
@@ -615,7 +617,7 @@ test.each([
       code: REMUX_ERROR_CODE.invalidInput,
       message: expect.stringContaining(error),
     })
-    expect(target.state.writes).toEqual([])
+    expect(target.state.writes).toStrictEqual([])
     expect(target.writable.locked).toBe(false)
   },
 )
@@ -760,13 +762,13 @@ test.each([25000, 10000])(
 
       expect(
         encoded.map(packet => Math.round(packet.timestamp * clock) - shift),
-      ).toEqual(videoPts)
+      ).toStrictEqual(videoPts)
       expect(
         encoded.map(
           packet =>
             Math.round(packet.sideData.decodeTimestamp! * clock) - shift,
         ),
-      ).toEqual(videoPts.map((_, index) => index * 7500))
+      ).toStrictEqual(videoPts.map((_, index) => index * 7500))
     } finally {
       media.dispose()
     }
@@ -787,7 +789,7 @@ test.each([25000, 10000])(
     const audioOnly = await remux(input, 'audio')
 
     expect(audioOnly.result.mimeType).toBe('audio/mp4')
-    expect(await packets(audioOnly.output, 'video')).toEqual([])
+    expect(await packets(audioOnly.output, 'video')).toStrictEqual([])
     expect(await packets(audioOnly.output, 'audio')).toStrictEqual(audio)
   },
 )
@@ -837,7 +839,9 @@ test('keeps AVC and AAC frame timing and payload across PES and a split Annex B 
   const [first, second] = readPes(bytes, videoPid, 2)
   const cut = first!.data.length - 23
 
-  expect(second!.data.subarray(0, 5)).toEqual(Buffer.from([0, 0, 0, 1, 9]))
+  expect(second!.data.subarray(0, 5)).toStrictEqual(
+    Buffer.from([0, 0, 0, 1, 9]),
+  )
 
   const splitVideo = replacePes(bytes, videoPid, first!.start, second!.end, [
     { header: first!.header, data: first!.data.subarray(0, cut) },
@@ -883,7 +887,7 @@ test('reports a truncated TS before writing the output', async () => {
     code: REMUX_ERROR_CODE.invalidInput,
     message: 'Truncated MPEG-TS packet.',
   })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
   expect(target.writable.locked).toBe(false)
 })
 
@@ -904,7 +908,7 @@ test('rejects a missing transport packet in a video PES of unspecified length', 
       storage: await diskStorage(),
     }),
   ).rejects.toMatchObject({ code: REMUX_ERROR_CODE.invalidInput })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
 })
 
 test('copies a repeated transport payload once', async () => {
@@ -1044,7 +1048,7 @@ test('rejects a TS program map change that moves a selected video PID', async ()
       storage: await diskStorage(),
     }),
   ).rejects.toMatchObject({ code: REMUX_ERROR_CODE.unsupportedMediaFeature })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
 
   const audioOnly = await remux(input, 'audio')
   const baseline = await remux(source, 'audio')

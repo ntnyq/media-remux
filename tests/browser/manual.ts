@@ -1,4 +1,3 @@
-/* oxlint-disable no-await-in-loop -- Run browser checks serially. */
 import { browserChecks, runBrowserCheck } from './run'
 
 document.querySelector('#run')?.addEventListener('click', async () => {

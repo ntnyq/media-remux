@@ -93,7 +93,7 @@ test('combines without an encoder when trimming removes all audio', async () => 
   )
 
   expect(await packets(target.blob(), 'video')).not.toHaveLength(0)
-  expect(await packets(target.blob(), 'audio')).toEqual([])
+  expect(await packets(target.blob(), 'audio')).toStrictEqual([])
 })
 
 test.each(['remux', 'concat'] as const)(
@@ -114,7 +114,7 @@ test.each(['remux', 'concat'] as const)(
     assert.ok(edits)
     const [edit] = boxPayloads(edits, 'elst')
 
-    assert.ok(edit && edit[0] === 0 && header[0] === 0)
+    assert.ok(edit?.[0] === 0 && header[0] === 0)
     const timescale = header.readUInt32BE(12)
 
     // End audio before the first usable video keyframe.
@@ -134,7 +134,7 @@ test.each(['remux', 'concat'] as const)(
     }
 
     expect(await packets(target.blob(), 'video')).not.toHaveLength(0)
-    expect(await packets(target.blob(), 'audio')).toEqual([])
+    expect(await packets(target.blob(), 'audio')).toStrictEqual([])
   },
 )
 
@@ -175,7 +175,7 @@ test.each(['AudioDecoder', 'AudioEncoder'])(
     controller.abort(reason)
     await expect(result).rejects.toBe(reason)
     pending.reject(new Error('capability detection failed after cancellation'))
-    expect(target.state.writes).toEqual([])
+    expect(target.state.writes).toStrictEqual([])
     expect(target.writable.locked).toBe(false)
   },
   1000,

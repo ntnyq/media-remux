@@ -66,6 +66,7 @@ test.each([1, 16])(
 test('propagates a null sink rejection and unlocks the stream', async () => {
   const writable = new WritableStream({
     async write() {
+      // oxlint-disable-next-line typescript/only-throw-error -- Exercise a non-Error rejection from the sink.
       throw null
     },
   })
@@ -86,7 +87,7 @@ test('a final progress failure leaves no background access after sample storage 
   const failure = new Error('final progress failed')
   let isDisposed = false
   let readsAfterDisposal = 0
-  const { get } = samples.store
+  const get = samples.store.get.bind(samples.store)
   const read = vi.spyOn(samples.store, 'get').mockImplementation((...args) => {
     if (isDisposed) {
       readsAfterDisposal++

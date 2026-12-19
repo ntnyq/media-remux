@@ -41,7 +41,7 @@ test.each([
         writable: target.writable,
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,
@@ -87,7 +87,7 @@ test.each([
         writable: target.writable,
       }),
     ).rejects.toMatchObject({ code })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,
@@ -288,7 +288,7 @@ test.each([
       writable: target.writable,
     }),
   ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-  expect(target.state).toEqual({
+  expect(target.state).toStrictEqual({
     writes: [],
     isClosed: false,
     isAborted: false,

@@ -41,7 +41,7 @@ test.each([
       code: 'INVALID_INPUT',
       message: expect.stringContaining('pasp'),
     })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,

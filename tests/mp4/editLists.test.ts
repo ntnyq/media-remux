@@ -44,7 +44,7 @@ test('omits an audio track whose last packet is before the retained video', asyn
   const output = await openMediaInput(target.blob())
 
   try {
-    expect(output.tracks.map(track => track.kind)).toEqual(['video'])
+    expect(output.tracks.map(track => track.kind)).toStrictEqual(['video'])
   } finally {
     output.dispose()
   }
@@ -91,7 +91,7 @@ test('keeps later concatenated audio after an earlier segment trims every audio 
   )
 
   expect(retained.length).toBeGreaterThan(0)
-  expect(audio.map(packet => packet.data)).toEqual(
+  expect(audio.map(packet => packet.data)).toStrictEqual(
     retained.map(packet => packet.data),
   )
   expect(audio[0]?.timestamp).toBeCloseTo(
@@ -306,7 +306,7 @@ test.each(['progressive', 'fragmented'] as const)(
 
     expect(
       (await packets(target.blob(), 'audio')).map(packet => packet.data),
-    ).toEqual([source.packet(0), source.packet(2)])
+    ).toStrictEqual([source.packet(0), source.packet(2)])
     expect(result.duration).toBeCloseTo(duration, 5)
   },
 )

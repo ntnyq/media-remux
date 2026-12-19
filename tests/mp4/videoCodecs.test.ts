@@ -316,7 +316,7 @@ test.each([
         writable: target.writable,
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,
@@ -510,7 +510,7 @@ for (const damage of ['invalid', 'missing', 'empty'] as const) {
         code: 'INVALID_INPUT',
         message: expect.stringContaining(`Invalid ${type} configuration`),
       })
-      expect(target.state).toEqual({
+      expect(target.state).toStrictEqual({
         writes: [],
         isClosed: false,
         isAborted: false,
@@ -587,7 +587,7 @@ test.each(['truncated', 'missing SPS'])(
         writable: target.writable,
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,

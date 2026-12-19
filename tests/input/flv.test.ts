@@ -170,7 +170,7 @@ test('rejects an FLV PPS extending past the sequence header before writing', asy
       storage: await diskStorage(),
     }),
   ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-  expect(target.state).toEqual({
+  expect(target.state).toStrictEqual({
     writes: [],
     isClosed: false,
     isAborted: false,
@@ -225,7 +225,7 @@ test('checks FLV DTS across an AVC end-of-sequence tag', async () => {
       storage: await diskStorage(),
     }),
   ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
 })
 
 test('copies MP3 frames and H.264 B frames with their shared FLV timing', async () => {

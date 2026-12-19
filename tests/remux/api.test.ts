@@ -88,8 +88,8 @@ test('captures options exposed through prototype accessors', async () => {
   const storage = await diskStorage()
 
   class Options {
-    private outputTarget = target
-    private remuxStorage = storage
+    private readonly outputTarget = target
+    private readonly remuxStorage = storage
 
     public get writable() {
       return this.outputTarget.writable

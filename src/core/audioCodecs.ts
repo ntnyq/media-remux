@@ -1,5 +1,3 @@
-/* oxlint-disable no-await-in-loop -- Feed native codecs with bounded queues. */
-
 import { createDeferred, isUndefined, raceWithSignal } from '@ntnyq/utils'
 import {
   REMUX_ERROR_CODE,

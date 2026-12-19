@@ -414,7 +414,7 @@ export async function largeMoof(
         return result
       }
 
-      assert.ok(result && typeof result === 'object')
+      assert.ok(result !== null && typeof result === 'object')
       const bytes: unknown = Reflect.get(result, 'bytes')
       const offset: unknown = Reflect.get(result, 'offset')
 
@@ -678,7 +678,7 @@ export async function encryptedMoof(
      * @returns The result of the original source reader.
      * @throws {AssertionError} If the parser request exceeds 64 KiB.
      */
-    value(start: number, end: number, ...args: unknown[]) {
+    value(start: number, end: number, ...args: unknown[]): unknown {
       requests.push({ start, end })
       assert.ok(end - start <= 64 * 1024)
 

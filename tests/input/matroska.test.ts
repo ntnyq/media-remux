@@ -632,6 +632,6 @@ test('ignores the unsupported codec of a discarded MKV track', async () => {
     storage: await diskStorage(),
     writable: target.writable,
   })
-  expect((await packets(target.blob(), 'video')).length).toBe(48)
+  expect(await packets(target.blob(), 'video')).toHaveLength(48)
   expect(await packets(target.blob(), 'audio')).toStrictEqual([])
 })

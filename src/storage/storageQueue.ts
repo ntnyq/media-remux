@@ -42,7 +42,7 @@ export function createStorageQueue(
     // The tail must settle successfully even when the caller receives a rejection.
     queue = result.then(
       () => undefined,
-      error => {
+      (error: unknown) => {
         failure ??= { error }
       },
     )

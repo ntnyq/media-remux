@@ -199,7 +199,7 @@ export async function indexedMp4(
   const media = new Uint8Array(mediaSize)
 
   for (let index = 0; index < samples; index++) {
-    media.fill(index % 251, offsets[index]!, offsets[index]! + sizes[index]!)
+    media.fill(index % 251, offsets[index], offsets[index]! + sizes[index]!)
   }
 
   /**
@@ -551,7 +551,7 @@ export async function indexedMp4(
      * @returns The result of the original source reader.
      * @throws {AssertionError} If a parser request exceeds its allowed size.
      */
-    value(start: number, end: number, ...args: unknown[]) {
+    value(start: number, end: number, ...args: unknown[]): unknown {
       if (recordReads) {
         requests.push({ start, end })
       }
@@ -607,7 +607,7 @@ export async function indexedMp4(
      * @returns A new byte array containing the sample payload.
      */
     packet(index: number) {
-      return media.slice(offsets[index]!, offsets[index]! + sizes[index]!)
+      return media.slice(offsets[index], offsets[index]! + sizes[index]!)
     },
 
     /**

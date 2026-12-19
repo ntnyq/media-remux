@@ -1,4 +1,3 @@
-/* oxlint-disable no-await-in-loop -- Benchmark runs and fixture writes must finish before the next measurement. */
 import {
   MEDIA_JOB_OPERATION,
   REMUX_TRACK_SELECTION,

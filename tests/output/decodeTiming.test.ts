@@ -48,7 +48,6 @@ test.each(['memory', 'disk'])(
     for (const timestamp of pts) {
       const type = [0, 4, 6].includes(timestamp) ? 'key' : 'delta'
 
-      // eslint-disable-next-line no-await-in-loop -- The source consumes packets in decode order.
       await source.add(
         new EncodedPacket(Uint8Array.of(timestamp), type, timestamp, 1),
       )
@@ -67,13 +66,13 @@ test.each(['memory', 'disk'])(
         samples.push(sample)
       }
 
-      expect(samples.map(sample => sample.timestamp)).toEqual(pts)
-      expect(samples.map(sample => sample.sideData.decodeTimestamp)).toEqual([
-        0, 1, 4, 5, 6, 7, 8,
-      ])
-      expect(samples.map(sample => sample.sideData.decodeDuration)).toEqual([
-        1, 3, 1, 1, 1, 1, 1,
-      ])
+      expect(samples.map(sample => sample.timestamp)).toStrictEqual(pts)
+      expect(
+        samples.map(sample => sample.sideData.decodeTimestamp),
+      ).toStrictEqual([0, 1, 4, 5, 6, 7, 8])
+      expect(
+        samples.map(sample => sample.sideData.decodeDuration),
+      ).toStrictEqual([1, 3, 1, 1, 1, 1, 1])
     } finally {
       result.dispose()
     }
@@ -180,9 +179,7 @@ test('keeps fractional decode ticks aligned across fragments and segment boundar
   })
   const actual = await packets(target.blob(), 'audio')
 
-  expect(Buffer.from(await target.blob().arrayBuffer()).includes('elst')).toBe(
-    false,
-  )
+  assert.ok(!Buffer.from(await target.blob().arrayBuffer()).includes('elst'))
   expect(actual).toHaveLength(count * 3)
 
   for (const [index, packet] of actual.entries()) {
@@ -429,7 +426,9 @@ test.each([
       },
     )
 
-    await expect(validation.catch((error: unknown) => error)).resolves.toEqual(
+    await expect(
+      validation.catch((error: unknown) => error),
+    ).resolves.toStrictEqual(
       overflows
         ? new RangeError(
             'MP4 sample duration exceeds the unsigned 32-bit field range.',

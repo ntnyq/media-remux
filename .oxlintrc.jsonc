@@ -1,5 +1,11 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "options": {
+    "typeAware": true,
+    "maxWarnings": 0,
+    "typeCheck": true,
+    "reportUnusedDisableDirectives": "error",
+  },
   "plugins": [
     "eslint",
     "import",
@@ -33,28 +39,18 @@
     "**/__snapshots__/**",
   ],
   "rules": {
-    // Fixture-local pure functions keep binary layout details close to their callers.
-    "unicorn/consistent-function-scoping": "off",
-    "jsdoc/require-property-type": "off",
-    // Source modules use camelCase; class modules use PascalCase.
-    "unicorn/filename-case": [
-      "error",
-      {
-        "cases": {
-          "camelCase": true,
-          "pascalCase": true,
-          "kebabCase": true,
-        },
-      },
-    ],
-    // Function declarations are hoisted, including mutually recursive listeners.
-    "no-use-before-define": [
-      "error",
-      {
-        "functions": false,
-      },
-    ],
+    "array-callback-return": "error",
+    "complexity": ["warn", 25],
     "curly": ["error", "all"],
+    "default-case-last": "error",
+    "default-param-last": "error",
+    "eqeqeq": [
+      "error",
+      "always",
+      {
+        "null": "ignore",
+      },
+    ],
     "func-style": [
       "error",
       "declaration",
@@ -62,6 +58,28 @@
         "allowArrowFunctions": true,
       },
     ],
+    "max-depth": ["warn", 4],
+    "max-lines": [
+      "warn",
+      {
+        "max": 400,
+        "skipBlankLines": true,
+        "skipComments": true,
+      },
+    ],
+    "max-lines-per-function": [
+      "warn",
+      {
+        "max": 200,
+        "skipBlankLines": true,
+        "skipComments": true,
+      },
+    ],
+    "max-nested-callbacks": ["warn", 3],
+    "max-params": ["warn", 5],
+    "max-statements": ["warn", 50],
+    "no-array-constructor": "error",
+    "no-case-declarations": "error",
     "no-duplicate-imports": [
       "error",
       {
@@ -69,8 +87,44 @@
         "allowSeparateTypeImports": true,
       },
     ],
+    "no-else-return": "error",
+    "no-empty": "error",
+    "no-lonely-if": "error",
+    "no-multi-assign": "error",
+    "no-nested-ternary": "error",
+    "no-new-wrappers": "error",
+    "no-object-constructor": "error",
+    "no-param-reassign": [
+      "error",
+      {
+        "props": true,
+        // Packet cursors, track buffers and decoder configurations are updated in place.
+        "ignorePropertyModificationsFor": ["config", "cursor", "page", "track"],
+      },
+    ],
+    "no-promise-executor-return": "error",
+    "no-prototype-builtins": "error",
+    "no-return-assign": "error",
+    "no-useless-return": "error",
+    // Function declarations are hoisted, including mutually recursive listeners.
+    "no-use-before-define": [
+      "error",
+      {
+        "functions": false,
+      },
+    ],
+    "no-var": "error",
     "no-void": "error",
+    "object-shorthand": "error",
     "one-var": ["error", "never"],
+    "prefer-const": "error",
+    "prefer-object-has-own": "error",
+    "prefer-object-spread": "error",
+    "prefer-template": "error",
+    "import/first": "error",
+    "import/no-cycle": "error",
+    "import/no-mutable-exports": "error",
+    "jsdoc/require-property-type": "off",
     "ntnyq/indent-unindent": "error",
     "ntnyq/no-explicit-void-return-type": "error",
     "ntnyq/no-restricted-bindings": [
@@ -149,8 +203,198 @@
       },
     ],
     "ntnyq/return-object-multiline": "error",
+    "promise/no-nesting": "warn",
+    "promise/no-return-in-finally": "error",
+    "promise/no-return-wrap": "error",
+    "typescript/adjacent-overload-signatures": "error",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-check": false,
+        "ts-ignore": true,
+        "ts-nocheck": true,
+        "ts-expect-error": "allow-with-description",
+        "minimumDescriptionLength": 10,
+      },
+    ],
+    "typescript/consistent-type-exports": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-deprecated": "warn",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/no-invalid-void-type": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-unnecessary-condition": "warn",
+    "typescript/no-unsafe-argument": "error",
+    "typescript/no-unsafe-assignment": "error",
+    "typescript/no-unsafe-call": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-unsafe-member-access": "error",
+    "typescript/no-unsafe-return": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/prefer-function-type": "error",
+    "typescript/prefer-nullish-coalescing": "warn",
+    "typescript/prefer-optional-chain": "warn",
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/prefer-readonly": "error",
+    "typescript/require-await": "warn",
+    "typescript/restrict-plus-operands": [
+      "error",
+      {
+        "allowAny": false,
+        "allowBoolean": false,
+        "allowNullish": false,
+        "allowNumberAndString": false,
+        "allowRegExp": false,
+      },
+    ],
+    "typescript/return-await": ["error", "error-handling-correctness-only"],
+    "typescript/strict-boolean-expressions": [
+      "error",
+      {
+        // Optional flags default to false and missing media sizes are treated as zero.
+        "allowNullableBoolean": true,
+        "allowNullableNumber": true,
+      },
+    ],
+    "typescript/switch-exhaustiveness-check": "error",
+    "typescript/unified-signatures": "warn",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    // Fixture-local pure functions keep binary layout details close to their callers.
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/error-message": "error",
+    // Source modules use camelCase; class modules use PascalCase.
+    "unicorn/filename-case": [
+      "error",
+      {
+        "cases": {
+          "camelCase": true,
+          "pascalCase": true,
+          "kebabCase": true,
+        },
+      },
+    ],
+    "unicorn/no-abusive-eslint-disable": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/throw-new-error": "error",
   },
   "overrides": [
+    {
+      "files": ["src/**/*.{ts,tsx}"],
+      "rules": {
+        "no-console": "error",
+        "unicorn/no-process-exit": "error",
+      },
+    },
+    {
+      // Format parsers and muxers process interdependent fields in a single pass.
+      "files": ["src/core/**/*.ts"],
+      "rules": {
+        "complexity": ["warn", 40],
+        "max-depth": ["warn", 5],
+        "max-lines": [
+          "warn",
+          { "max": 700, "skipBlankLines": true, "skipComments": true },
+        ],
+        "max-lines-per-function": [
+          "warn",
+          { "max": 300, "skipBlankLines": true, "skipComments": true },
+        ],
+        "max-params": ["warn", 6],
+        "max-statements": ["warn", 80],
+      },
+    },
+    {
+      // The sample store encloses its paging and sorting helpers in one factory.
+      "files": ["src/storage/fragmentSamples.ts"],
+      "rules": {
+        "max-lines": [
+          "warn",
+          { "max": 700, "skipBlankLines": true, "skipComments": true },
+        ],
+        "max-lines-per-function": [
+          "warn",
+          { "max": 650, "skipBlankLines": true, "skipComments": true },
+        ],
+      },
+    },
+    {
+      // Indexed reads follow header, queue or sample bounds checks.
+      "files": [
+        "src/core/{audioCodecs,decodeTimeline,normalizeAudio}.ts",
+        "src/core/input/mpegTsInput.ts",
+        "src/utils/mp3Frame.ts",
+      ],
+      "rules": {
+        "typescript/no-non-null-assertion": "off",
+      },
+    },
+    {
+      "files": [
+        "src/core/input/{mkvInput,mpegTsInput}.ts",
+        "src/utils/mp3Frame.ts",
+      ],
+      "rules": {
+        "no-nested-ternary": "off",
+      },
+    },
+    {
+      // These producers implement async iterator contracts even for in-memory data.
+      "files": ["src/core/{audioCodecs,remux}.ts"],
+      "rules": {
+        "typescript/require-await": "off",
+      },
+    },
+    {
+      // DOM declarations assume OPFS exists. Worker failures preserve the caller's abort reason.
+      "files": ["src/browser/client.ts"],
+      "rules": {
+        "typescript/prefer-promise-reject-errors": "off",
+        "typescript/strict-boolean-expressions": "off",
+      },
+    },
+    {
+      // DOM listeners can be asynchronous even though addEventListener ignores return values.
+      "files": ["src/browser/worker.ts", "tests/browser/{benchmark,manual}.ts"],
+      "rules": {
+        "typescript/no-misused-promises": [
+          "error",
+          {
+            "checksVoidReturn": {
+              "arguments": false,
+            },
+          },
+        ],
+      },
+    },
+    {
+      // Runtime validation and state changes across callbacks are invisible to control-flow analysis.
+      "files": [
+        "src/browser/{client,worker}.ts",
+        "src/core/writeSegments.ts",
+        "src/storage/fragmentSamples.ts",
+        "tests/helpers/CustomSource.ts",
+        "tests/input/lifecycle.test.ts",
+      ],
+      "rules": {
+        "typescript/no-unnecessary-condition": "off",
+      },
+    },
+    {
+      // Deferred completion signals use createDeferred<void>() and Promise.withResolvers<void>().
+      "files": [
+        "src/core/audioCodecs.ts",
+        "tests/input/lifecycle.test.ts",
+        "tests/remux/audioNormalization.test.ts",
+      ],
+      "rules": {
+        "typescript/no-invalid-void-type": "off",
+      },
+    },
     {
       "files": ["*.config.{ts,mjs,mts}"],
       "rules": {
@@ -183,12 +427,33 @@
       },
     },
     {
-      "files": ["*.{spec,test}.{js,ts,tsx}", "*.{spec,test}-d.{ts,tsx}"],
+      "files": [
+        "*.{spec,test}.{js,ts,tsx}",
+        "*.{spec,test}-d.{ts,tsx}",
+        "**/tests/**/*.ts",
+        "**/e2e/**/*.ts",
+      ],
       "plugins": ["vitest"],
       "rules": {
+        "complexity": ["warn", 30],
+        "max-lines": "off",
+        "no-nested-ternary": "off",
+        "max-lines-per-function": "off",
+        "max-statements": ["warn", 60],
+        "typescript/no-non-null-assertion": "off",
+        "typescript/require-await": "off",
         // Test steps exercise mutations and backpressure in sequence.
         "no-await-in-loop": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-type-assertion": "off",
         "typescript/require-array-sort-compare": "off",
+        "vitest/no-conditional-in-test": "off",
+        "vitest/no-duplicate-hooks": "error",
+        "vitest/no-identical-title": "error",
+        "vitest/prefer-strict-equal": "warn",
+        "vitest/prefer-to-be": "warn",
+        "vitest/prefer-to-contain": "warn",
+        "vitest/prefer-to-have-length": "warn",
       },
     },
   ],

@@ -1,4 +1,3 @@
-/* oxlint-disable no-await-in-loop -- MPEG-TS cursors consume encoded packets in decode order. */
 import { isEmptyArray, isUndefined } from '@ntnyq/utils'
 import {
   MEDIA_CODEC,

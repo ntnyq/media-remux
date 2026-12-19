@@ -30,7 +30,7 @@ test.each([0, 1])(
         storage: await diskStorage(),
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
-    expect(target.state.writes).toEqual([])
+    expect(target.state.writes).toStrictEqual([])
     expect(target.state.isAborted).toBe(false)
   },
 )

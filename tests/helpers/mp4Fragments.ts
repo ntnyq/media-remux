@@ -595,7 +595,7 @@ export async function fragmentedMp4(
      * @returns The result of the original source reader.
      * @throws {AssertionError} If a parser request exceeds its allowed size.
      */
-    value(start: number, end: number, ...args: unknown[]) {
+    value(start: number, end: number, ...args: unknown[]): unknown {
       if (recordReads) {
         requests.push({ start, end })
       }

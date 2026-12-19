@@ -112,7 +112,7 @@ test.each([
   try {
     await started.promise
     controller.abort(reason)
-    const nextTurn = new Promise(resolve => setImmediate(resolve))
+    const nextTurn = setImmediate()
 
     expect(await Promise.race([outcome, nextTurn])).toBe(reason)
   } finally {

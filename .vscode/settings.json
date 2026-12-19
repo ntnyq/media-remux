@@ -1,7 +1,6 @@
 {
   "oxc.enable": true,
   "eslint.enable": false,
-  "prettier.enable": false,
   "editor.formatOnSave": true,
   "editor.defaultFormatter": "oxc.oxc-vscode",
   "editor.codeActionsOnSave": {
@@ -142,6 +141,7 @@
     "trun",
     "tsdown",
     "tsgo",
+    "tsgolint",
     "udta",
     "ulaw",
     "unfinalized",

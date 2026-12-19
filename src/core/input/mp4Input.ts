@@ -175,22 +175,23 @@ export async function openMp4Input(
         async function* packets(metadataOnly = false, skipPackets = 0) {
           try {
             checkAbort(signal)
+            let remaining = skipPackets
             let packet = await sink.getFirstPacket({
-              metadataOnly: metadataOnly || skipPackets > 0,
+              metadataOnly: metadataOnly || remaining > 0,
             })
 
             while (packet) {
               checkAbort(signal)
 
-              if (skipPackets > 0) {
-                skipPackets--
+              if (remaining > 0) {
+                remaining--
               } else {
                 yield packet
                 checkAbort(signal)
               }
 
               packet = await sink.getNextPacket(packet, {
-                metadataOnly: metadataOnly || skipPackets > 0,
+                metadataOnly: metadataOnly || remaining > 0,
               })
             }
 

@@ -28,7 +28,7 @@ interface PlaybackOptions {
   onFrame?: (time: number, metadata: VideoFrameCallbackMetadata) => void
 }
 
-function assert(condition: unknown, message: string): asserts condition {
+function assert(condition: boolean, message: string): asserts condition {
   if (!condition) {
     throw new Error(message)
   }
@@ -75,9 +75,9 @@ async function playbackTiming(
     const { promise: frame, resolve } = Promise.withResolvers<number>()
     const { promise: failed, reject } = Promise.withResolvers<never>()
     const ended = playToEnd
-      ? new Promise(done =>
-          video.addEventListener('ended', done, { once: true }),
-        )
+      ? new Promise(done => {
+          video.addEventListener('ended', done, { once: true })
+        })
       : null
 
     timer = setTimeout(
@@ -501,7 +501,10 @@ async function verifyOpfs(
   )
   const names = await listNames(directory)
 
-  assert(names.length === 1 && names[0], 'Unexpected job directory count')
+  assert(
+    names.length === 1 && names[0] !== undefined && names[0] !== '',
+    'Unexpected job directory count',
+  )
   const temporary = await directory.getDirectoryHandle(names[0])
   const files = await listNames(temporary)
 
@@ -1094,7 +1097,7 @@ export async function browserChecks() {
 
       assert(
         failure instanceof Error && failure.message.includes(name),
-        `Unexpected Worker error: ${failure}`,
+        `Unexpected Worker error: ${String(failure)}`,
       )
       assert(
         (await listNames(directory)).length === 0,

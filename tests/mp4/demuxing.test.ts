@@ -27,7 +27,7 @@ test('rejects a recognized MP4 without a movie box before writing', async () => 
     code: 'INVALID_INPUT',
     message: expect.stringMatching(/moov/u),
   })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
 })
 
 test.each([
@@ -118,7 +118,7 @@ test.each([
     const output = await packets(target.blob(), 'audio')
 
     expect(output[0]!.timestamp).toBeCloseTo(0, 8)
-    expect(output.map(packet => packet.data)).toEqual(
+    expect(output.map(packet => packet.data)).toStrictEqual(
       source.slice(skipped).map(packet => packet.data),
     )
   },
@@ -161,7 +161,7 @@ test('remuxes MP4 without reading optional movie metadata payloads', async () =>
 
   expect(
     (await packets(target.blob(), 'video')).map(packet => packet.data),
-  ).toEqual((await packets(original, 'video')).map(packet => packet.data))
+  ).toStrictEqual((await packets(original, 'video')).map(packet => packet.data))
 })
 
 test('rejects external MP4 sample data only when its track is selected', async () => {
@@ -183,7 +183,7 @@ test('rejects external MP4 sample data only when its track is selected', async (
 
   const entry = parent.subarray(8)
 
-  expect(entry.length).toBe(12)
+  expect(entry).toHaveLength(12)
   expect(entry.toString('ascii', 4, 8)).toBe('url ')
   entry.writeUInt32BE(entry.length + location.length, 0)
   entry.writeUInt32BE(0, 8) // URL refers to a separate file.
@@ -209,7 +209,7 @@ test('rejects external MP4 sample data only when its track is selected', async (
       writable: target.writable,
     }),
   ).rejects.toMatchObject({ code: 'UNSUPPORTED_MEDIA_FEATURE' })
-  expect(target.state.writes).toEqual([])
+  expect(target.state.writes).toStrictEqual([])
 
   await remuxMedia(input, {
     tracks: 'audio',
@@ -218,7 +218,7 @@ test('rejects external MP4 sample data only when its track is selected', async (
   })
   expect(
     (await packets(target.blob(), 'audio')).map(packet => packet.data),
-  ).toEqual(
+  ).toStrictEqual(
     (await packets(source, 'audio', { applyAudioEdit: true })).map(
       packet => packet.data,
     ),
@@ -512,7 +512,7 @@ test('checks MP4 chunk offsets against mdat only for selected tracks', async () 
     code: 'INVALID_INPUT',
     message: expect.stringContaining('mdat'),
   })
-  expect(target.state).toEqual({
+  expect(target.state).toStrictEqual({
     writes: [],
     isClosed: false,
     isAborted: false,
@@ -572,7 +572,7 @@ test.each(['oversized', 'nested', 'extended-header'] as const)(
       code: 'INVALID_INPUT',
       message: expect.stringContaining('mdat'),
     })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,
@@ -608,7 +608,7 @@ test.each(['moof', 'mdat-header', 'cross-box'] as const)(
       code: 'INVALID_INPUT',
       message: expect.stringContaining('mdat'),
     })
-    expect(target.state).toEqual({
+    expect(target.state).toStrictEqual({
       writes: [],
       isClosed: false,
       isAborted: false,
